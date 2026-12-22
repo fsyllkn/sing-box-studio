@@ -72,7 +72,9 @@ class Studio(unittest.TestCase):
         with patch.dict(os.environ, TEST_FULL_ZIP=str(ARCHIVE)):
             a.setUp()
         subprocess.run(['sha256sum','-c','FILES.sha256'],cwd=a.mod,stdout=subprocess.DEVNULL,check=True)
-        self.assertIn('updateJson=https://example.com/SH-Singbox-Studio/update.json\n',(a.mod/'module.prop').read_text())
+        module_prop=(a.mod/'module.prop').read_text()
+        self.assertNotIn('example.com',module_prop)
+        self.assertNotIn('updateJson=',module_prop)
         self.assertEqual({p.name for p in (a.mod/'payload').iterdir()}, {'bin','board','geo','defaults'})
         a.stage()
         a.native()

@@ -88,10 +88,8 @@ def render(p):
     text = re.sub(r'\bTest\b','Studio',text)
     if p.name == 'module.prop':
         text = re.sub(r'version=.*\nversionCode=.*',f'version={VERSION}\nversionCode={VERSION_CODE}',text)
-        # Online update metadata consumed by KernelSU/APatch/Magisk managers.
-        # Placeholder host: publish update.json (see docs/UPDATE.md) and swap
-        # this one line for the real address, e.g. a GitHub Pages or raw URL.
-        text = text.rstrip('\n') + '\nupdateJson=https://example.com/SH-Singbox-Studio/update.json\n'
+        # No updateJson until a real update endpoint and signing chain exist;
+        # do not ship a placeholder host in module.prop.
     if p.name == 'customize.sh' and p.parent.name == 'full-module-src':
         def installer_line(old, new):
             nonlocal text
