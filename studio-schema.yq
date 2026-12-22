@@ -1,0 +1,15 @@
+  select((has("builtins") | not) or (
+    (.builtins | (kind == "seq" and length <= 2)) and
+    ([.builtins[]?.tag] | length == (unique | length)) and
+    ([.builtins[]?] | map(kind == "map" and length == 7 and
+      (keys | sort | join(",") == "exclude,ignore_case,include,interrupt_exist_connections,mode,sources,tag") and
+      (.tag == "🚀proxy" or .tag == "🤖AI") and (.mode == "keyword" or .mode == "regex") and
+      (.ignore_case | type == "!!bool") and (.interrupt_exist_connections | type == "!!bool") and
+      (.sources == "all" or (.sources | (kind == "seq" and length > 0 and length <= 128 and length == (unique | length)))) and
+      (.include | (kind == "seq" and length <= 64)) and (.exclude | (kind == "seq" and length <= 64))) | all) and
+    ([.builtins[]? | .sources | select(kind == "seq") | .[] | test("/") | not] | all) and
+    ([.builtins[]? | (.sources,.include,.exclude) | select(kind == "seq") | .[]] |
+      map(type == "!!str" and length <= 512 and test("\\S") and (test("[\x00-\x1f\x7f]") | not)) | all) and
+    ([.builtins[]? | select(.mode == "regex") | (.include + .exclude)[]] |
+      map(. as $re | (("" | test($re)) | type == "!!bool")) | all)
+  )) |

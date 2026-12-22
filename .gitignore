@@ -1,0 +1,31 @@
+# Local device inputs, including hidden migration markers.
+/source/
+/original.snapshot.json
+/test-module/
+/output/
+config/
+defaults/
+providers/
+runtime/
+payload/
+geo/
+*-backups/
+*.snapshot.json
+*.db
+*.db-*
+*.log
+*.log.*
+.env
+.env.*
+
+# Private release archives, local build inputs and scratch copies.
+/.copy-test-*/
+/test-module-src/bin/
+*.zip
+*.zip.sha256
+*.tar
+*.tar.gz
+*.bak
+__pycache__/
+*.py[cod]
+node_modules/

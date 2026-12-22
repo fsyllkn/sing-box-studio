@@ -1,0 +1,6 @@
+id=A_sh_singbox_copy_test
+name=SH Sing-box Copy Test
+version=0.3-webui-home
+versionCode=3
+author=local
+description=Independent test service: App whitelist WebUI and home/LAN route profiles. Upgrade requires reboot; original module must remain disabled.

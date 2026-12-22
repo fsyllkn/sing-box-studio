@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Sing-box Test · 本地配置</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="whitelist-core.js"></script>
+  <script defer src="home.js"></script>
+  <script defer src="studio.js"></script>
+  <script defer src="subscriptions.js"></script>
+  <script defer src="whitelist.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+    <symbol id="layers-icon" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+  </svg>
+  <header>
+    <svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M20 2 36 11v18l-16 9-16-9V11zM4 11l16 9 16-9M20 20v18M12 6.5l16 9V24"/></svg>
+    <h1>Sing-box <span>TEST 0.8</span></h1>
+    <a id="core-panel" href="http://127.0.0.1:9999/ui/" target="_blank" rel="noreferrer">核心面板<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+  </header>
+  <nav aria-label="配置页面">
+    <button id="overview-tab" aria-controls="overview-panel" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v10H15v-7H9v7H3Z"/></svg>总览</button>
+    <button id="groups-tab" aria-controls="groups-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>分组<i id="groups-dirty" hidden aria-label="未保存"></i></button>
+    <button id="rules-tab" aria-controls="rules-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M10 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>规则<i id="rules-dirty" hidden aria-label="未保存"></i><i id="home-dirty" hidden aria-label="内网未保存"></i></button>
+    <button id="apps-tab" aria-controls="apps-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>应用<i id="apps-dirty" hidden aria-label="未保存"></i></button>
+    <button id="subscriptions-tab" aria-controls="subscriptions-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4a16 16 0 0 1 16 16M4 10a10 10 0 0 1 10 10M7 18a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"/></svg>订阅<i id="subscriptions-dirty" hidden aria-label="未保存"></i></button>
+    <button id="logs-tab" aria-controls="logs-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 8h8M8 12h8M8 16h5"/></svg>日志</button>
+  </nav>
+  <main>
+    <div class="toolbar" id="profile-toolbar">
+        <label class="target"><svg aria-hidden="true"><use href="#layers-icon"/></svg><select id="target" aria-label="编辑模板"><option value="custom">用户配置</option><option value="defaults">默认模板</option></select></label>
+        <button id="reload" class="reload"><svg aria-hidden="true"><use href="#refresh-icon"/></svg>重新读取</button>
+        <label id="logs-title" class="target" hidden><svg aria-hidden="true"><use href="#layers-icon"/></svg><select id="logs-kind" aria-label="日志类型"><option value="module">日志</option><option value="core">内核日志</option></select></label>
+        <button id="logs-refresh" class="reload" hidden><svg aria-hidden="true"><use href="#refresh-icon"/></svg>刷新日志</button>
+    </div>
+    <p id="complete-hint" class="notice warning" hidden>已选择完整配置，用户散装设置暂停。请在「订阅」切回散装配置，或切换到默认模板维护兜底。</p>
+    <div id="message" class="notice" role="status">正在读取策略…</div>
+    <section id="logs-panel" class="card" aria-label="日志" hidden>
+      <p class="notice" role="status" id="logs-status"></p>
+      <pre id="logs-events"></pre>
+      <h2 id="logs-heading">错误与警告</h2>
+      <p class="notice" id="logs-note">按文件汇总最近 64 KiB 的脱敏诊断，可能包含此前启动记录。</p>
+      <pre id="logs-errors"></pre>
+    </section>
+    <section id="overview-panel" class="card">
+      <label class="master">Sing-box 服务<input id="service-enabled" type="checkbox" disabled></label>
+      <button id="service-restart" disabled><svg aria-hidden="true"><use href="#refresh-icon"/></svg>重启 Sing-box 核心</button>
+      <label class="master">热点与 USB 共享代理<input id="shared-enabled" type="checkbox" disabled></label>
+      <p class="notice" id="shared-hint">默认关闭，按模板保存。建议先打开系统热点或 USB 共享，再启动或重启核心。关闭代理后也需重启核心生效。</p>
+      <div class="toolbar"><h2>运行状态</h2><button id="refresh-status" class="reload">刷新状态</button></div>
+      <div id="runtime" role="status">正在确认服务状态…</div>
+      <p id="fallback-hint" class="notice warning" role="status" hidden></p>
+    </section>
+    <section id="apps-panel" class="card" aria-label="应用白名单" hidden>
+      <h2>应用白名单</h2>
+      <div class="filters">
+        <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input id="search" aria-label="搜索应用名或包名" type="search" placeholder="搜索应用名或包名" autocomplete="off" spellcheck="false"></label>
+        <select id="filter" aria-label="筛选应用"><option value="all">全部应用</option><option value="selected">仅已选</option><option id="filter-user" value="user">用户应用</option><option id="filter-system" value="system">系统应用</option></select>
+      </div>
+      <div class="bulk">
+        <span id="visible-count">读取中…</span>
+        <button id="select-visible" aria-label="勾选全部匹配结果" disabled>全选结果</button>
+        <button id="clear-visible" aria-label="取消勾选全部匹配结果" disabled>清除选择</button>
+      </div>
+      <div id="app-scroll" tabindex="0" aria-label="应用列表" role="region">
+        <div id="apps"></div>
+        <p id="empty" hidden>没有匹配的应用<br><small>请更换关键词或筛选条件</small></p>
+      </div>
+      <div class="savebar"><span id="count"></span><button id="apps-save" class="primary" disabled>保存</button></div>
+    </section>
+    <div id="rules-panel" hidden>
+    <section class="card">
+      <div class="toolbar"><h2>自定义分流</h2><button id="add-rule" disabled>＋ 添加规则</button></div>
+      <label class="master">启用自定义规则与分组<input id="policy-enabled" type="checkbox" disabled></label>
+      <p class="notice">选择「指定 App」可查看白名单应用的已有出站。修改已有自定义出站请点对应规则的「编辑」。同级规则首条命中生效。</p>
+      <div id="rules"></div>
+      <div class="savebar"><span id="rules-count"></span><button id="rules-check" disabled>检查规则</button><button id="rules-save" class="primary" disabled>保存规则</button></div>
+    </section>
+    <details class="help" id="rule-mirror" style="margin-top:12px">
+      <summary>规则集拉取代理</summary>
+      <p>当前模板的 GitHub 远程 SRS 使用 HTTPS 加速站拉取，启动前无需本机代理。留空恢复原地址。</p>
+      <label class="field">加速站根地址<input type="url" id="mirror-prefix" placeholder="https://mirror.example.org/" autocomplete="off" spellcheck="false" maxlength="256" disabled></label>
+      <p>仅使用可信、可直连且支持「站点地址 + 原始网址」的服务。不要填写订阅链接或本机代理端口。影响首次下载及后续更新。</p>
+      <div class="toolbar"><button id="mirror-clear" disabled>清空地址</button><button id="mirror-save" class="primary" disabled>保存设置</button></div>
+      <p id="mirror-status" role="status"></p>
+    </details>
+    <section id="home-panel" class="card" aria-label="回家与内网">
+      <div class="toolbar">
+        <input id="home-target" type="hidden" value="custom"><h2>回家与内网</h2>
+        <button id="home-reload" class="reload">重读路由</button>
+      </div>
+      <label class="master">启用内网路由<input id="home-enabled" type="checkbox" disabled></label>
+      <div id="home-message" class="notice" role="status">正在读取路由…</div>
+      <button id="home-add" disabled>＋ 新增路由</button>
+      <details id="home-presets" hidden><summary>添加预置回家路由</summary><p>添加后填写目标网段，确认出站分组已启用，再打开路由和总开关并保存。</p></details>
+      <div id="home-routes"></div>
+      <div class="savebar"><span id="home-count"></span><button id="home-check" disabled>检查路由</button><button id="home-save" class="primary" disabled>保存路由</button></div>
+    </section>
+    </div>
+    <section id="groups-panel" class="card" hidden>
+      <p class="notice">启动时优先沿用有效选择，否则选取首个匹配节点。无匹配时核心按 Compatible 兼容直连，流量不经代理，可能直接访问当前网络同地址设备，请检查来源与筛选条件。</p>
+      <h2>内置出站 · 只读</h2><div id="builtins"></div>
+      <div class="toolbar"><h2>自定义 Selector</h2><button id="add-group" disabled>＋ 创建分组</button></div>
+      <details id="group-presets" hidden><summary>添加预置分组</summary><p>预置分组默认停用，可修改或删除。选择来源并确认筛选条件后启用，保存后到规则页配置回家路由。</p></details>
+      <div id="groups"></div>
+      <button id="preview" disabled>预览本地节点</button><div id="matches"></div>
+      <div class="savebar"><span id="groups-count"></span><button id="groups-check" disabled>检查分组</button><button id="groups-save" class="primary" disabled>保存分组</button></div>
+    </section>
+    <div id="subscriptions-panel" hidden>
+      <div id="sub-message" class="notice" role="status"></div>
+      <section class="card" aria-labelledby="sub-title">
+        <div class="toolbar"><h2 id="sub-title">配置文件</h2><button class="reload" id="sub-refresh">重读配置</button></div>
+        <div id="sub-complete-info" hidden><p id="sub-complete-status" class="notice"></p><button id="sub-toggle-full"></button></div>
+        <p id="sub-mode" class="notice"></p>
+        <div id="sub-items"></div>
+        <details id="sub-editor">
+        <summary>新增配置</summary>
+        <div class="sub-tabs" role="group" aria-label="来源类型">
+          <button id="sub-local" aria-pressed="true">本地文件</button><button id="sub-link" aria-pressed="false">单个节点</button><button id="sub-remote" aria-pressed="false">远程订阅</button>
+        </div>
+        <label id="sub-name-field" class="field">配置名称<input id="sub-name" maxlength="64" placeholder="例如：自建节点" autocomplete="off"></label>
+        <div id="sub-local-fields">
+          <label class="master" id="sub-full-field">完整 Sing-box 配置<input id="sub-full" type="checkbox"></label>
+          <label class="master" id="sub-fragment-field">导入散装配置<input id="sub-fragment" type="checkbox"></label>
+          <p class="notice" id="sub-fragment-help" hidden>按原文件名替换当前用户模板中的单个文件：base.json、dns.json、route.json、groups.json、include-packages.json、home-network.json 或 policy.json。providers.json 单独写入 config/，非空时优先于订阅页，需提前准备引用文件。先与现有配置一起校验，不修改默认模板。</p>
+          <p class="notice" id="sub-full-help" hidden>仅导入可信的独立 JSON。校验通过后写入 config/config.json，优先于所有散装配置。白名单、规则、分组、内网、规则集加速及订阅不再叠加。相对路径以模块数据目录为准。</p>
+          <label class="field">配置文件 · 最多 4 MiB<input id="sub-file" type="file" accept=".yaml,.yml,.txt,.json,text/*,application/json,application/yaml"></label>
+          <p id="sub-node-help" class="notice">YAML 支持带注释的 proxies；TXT 每行一个分享链接；JSON 支持单节点、数组或 outbounds。</p>
+          <details id="sub-manual"><summary>无法选文件？粘贴文件内容</summary><label class="field">格式<select id="sub-format"><option value="yaml">YAML</option><option value="txt">TXT</option><option value="json">JSON</option></select></label><textarea id="sub-text" aria-label="文件内容" rows="5" spellcheck="false" autocomplete="off"></textarea></details>
+        </div>
+        <label class="field" id="sub-link-fields" hidden>分享链接<textarea id="sub-uri" placeholder="vmess://… 或 vless://…" rows="4" spellcheck="false" autocomplete="off"></textarea></label>
+        <div id="sub-remote-fields" hidden>
+          <label class="field">订阅 URL<input id="sub-url" type="password" inputmode="url" autocomplete="off" placeholder="https://…" spellcheck="false"></label>
+          <label class="field">核心自动更新周期<select id="sub-interval"><option>1h</option><option>3h</option><option>6h</option><option>12h</option><option selected>24h</option><option>48h</option><option>72h</option><option>168h</option></select></label>
+        </div>
+        <div class="savebar"><span id="sub-location"></span><button class="primary" id="sub-add" disabled>保存配置</button></div>
+        </details>
+      </section>
+      <details class="help" id="sub-template" hidden>
+        <summary id="sub-template-title">基础模板</summary>
+        <p>内置模板提供基础运行设置、DNS、分流规则和策略组。通用与 AI 分组跟随新来源，内网组需指定可信来源并可用正则筛选。</p>
+        <p>恢复会备份并替换上述四项，重置内置分组来源。保留订阅、主清单、应用白名单、自定义规则与分组、回家设置和规则集加速地址。</p>
+        <button id="sub-restore-template">恢复内置模板</button>
+      </details>
+      <section class="card" id="sub-bindings" hidden>
+        <h2>内置分组来源</h2>
+        <p class="notice">全部来源会跟随新增订阅，仍按原有条件筛选节点。内网分组建议仅指定可信来源。</p>
+        <div id="sub-groups"></div>
+      </section>
+      <section class="card" id="sub-manifest" hidden>
+        <h2>自定义配置</h2>
+        <p class="notice">来自 providers.json，清单只读。本地文件可查看，运行中的远程订阅可更新。</p>
+        <div id="sub-primary"></div>
+      </section>
+    </div>
+    <details class="help" id="overview-help">
+      <summary>模板与使用说明</summary>
+      <p class="guide-tip"><strong>第一次使用，建议先准备简易兜底</strong><br>选「默认模板」→ 在订阅页添加一个稳定、独立可用的来源 → 在应用页勾选日常必需的应用并保存。保留简单分流，确认默认分组能匹配节点。若主清单优先，请先确认清单里的节点可用。这样调试用户配置失败时，仍有机会回退启动并继续使用代理。</p>
+      <p><strong>再配置日常使用环境：</strong>切回「用户配置」→ 订阅添加来源 → 应用勾选并保存 → 总览开启服务。需要自定义分流时，先保存分组，再保存引用它的规则。</p>
+      <p>顶部下拉框选择<strong>要编辑的模板</strong>，不会切换正在运行的配置。橙点表示草稿未保存。保存后，在总览开启服务；若已运行，点<strong>重启 Sing-box 核心</strong>重新构建。重启时连接会短暂中断，未保存的草稿不会应用。</p>
+      <details><summary>01 · 总览　启动与确认状态</summary>
+        <p>先停止其他代理，再打开服务开关。启动期间开关锁定，亮起后查看「运行状态」，确认实际使用的模板、节点来源和加载数量。已加载不代表节点一定可用。</p>
+        <p>关闭服务会停止核心和守护进程。设备重启后需手动开启。右上角「核心面板」可选择节点；打不开时检查控制器地址、端口与密钥。</p>
+        <p>「热点与 USB 共享代理」让匹配共享接口的设备流量按模板规则分流。仅预置常见接口名。若重新开启共享后未接管，请保持共享开启并重启核心，再从电脑检查出口。</p>
+      </details>
+      <details><summary>02 · 应用　选择接管范围</summary>
+        <p>搜索应用名或包名，勾选后点「保存」。勾选只决定哪些应用交给核心处理，具体走哪个出站由规则决定。空名单关闭本机应用接管，不影响共享网络。</p>
+        <p>全选和清除作用于全部匹配结果。多用户按包名合并；兼容模式仅列主用户包名。安装或卸载后点「重新读取」，已选但未找到的包名会保留到手动取消。</p>
+        <p id="source">应用列表仅在本地读取</p><code id="path"></code>
+      </details>
+      <details><summary>03 · 规则　指定出站与内网路由</summary>
+        <p><strong>启用自定义规则与分组</strong>自动保存。关闭并应用后，当前模板的自定义规则、分组和旧版应用出站暂停，保留各条目设置。内置分流、白名单和内网路由独立生效。</p>
+        <ol>
+          <li><strong>按应用：</strong>先保存白名单，再点「添加规则」→「指定 App」，勾选一个或多个应用并选出站。修改已有分流时编辑原规则。</li>
+          <li><strong>按目标：</strong>可选完整域名、后缀、关键词、正则、IP 网段或已有规则集。每行一个值，命中任一即可。例如域名后缀填 <code>example.com</code>，不带协议、路径或通配符。</li>
+          <li>点「加入草稿」，检查顺序后点「保存规则」。同级首条命中，具体条件放在宽泛条件之前。</li>
+        </ol>
+        <p><strong>匹配顺序：</strong>必要前置处理与回家路由 → 高优先级规则（含指定 App）→ 旧版应用出站 → 模板应用规则 → 普通自定义规则 → 原有分流。</p>
+        <p><strong>规则集拉取代理：</strong>启动时无法直连 GitHub，可在此填写可信 HTTPS 加速站根地址，保存后在总览启动或重启核心。用户和默认模板分别设置，建议兜底也验证下载通道。仅改写生成配置中的 GitHub Release、Raw 远程二进制 .srs 地址，不清除已有缓存。</p>
+        <p><strong>回家与内网：</strong>单独启用并保存路由。网段如 <code>10.0.0.0/24</code>，每行一个，按顺序匹配。Wi-Fi 名称按大小写和空格完整匹配；匹配时直连目标网段，否则走指定分组。留空始终走指定分组，请选择能访问内网的可信节点。指定分组零匹配时按 Compatible 兼容直连，可能直接访问当前网络同地址设备，请检查分组来源与筛选。</p>
+      </details>
+      <details><summary>04 · 分组　筛选节点与选择出口</summary>
+        <ol>
+          <li>点「创建分组」，填唯一名称，勾选一个或多个来源。也可以复制内置分组的筛选条件。</li>
+          <li>关键词匹配节点名，Go 正则匹配「来源/节点名」。包含条件每行一个，任一匹配即可；排除条件可留空。例如包含「香港」，排除「到期」。</li>
+          <li>预览只查看本地缓存。确认后保存分组，再去规则页指定这个分组。删除前先解除相关引用。</li>
+        </ol>
+        <p class="guide-tip"><strong>新建或改名后：</strong>在总览启动或重启核心，默认选择首个匹配节点。无匹配时核心按 Compatible 兼容直连，流量不经代理，可能直接访问当前网络同地址设备，请检查来源与筛选条件。</p>
+      </details>
+      <details><summary>05 · 订阅　管理来源与内置分组</summary>
+        <ol>
+          <li>首次使用：没有用户模板时，模块自动提供独立的内置基础模板。添加本地节点或远程订阅，勾选并保存应用，回总览启动即可。额外的规则和分组按需添加。默认模板仍单独用于兜底。</li>
+          <li>完整模式：在用户配置的「新增配置 → 本地文件」勾选「完整 Sing-box 配置」，选择 JSON 或直接粘贴。需包含入站和出站或端点，外部依赖需自行准备。保存后在总览启动或重启，完整配置校验失败时尝试散装模板与订阅，再按原顺序兜底。校验通过但核心启动失败时尝试独立默认模板。切回散装时原文件保留为 config.json.disabled，可重新启用。</li>
+          <li>散装导入：选择「导入散装配置」并保留标准文件名。每次替换当前用户模板中一个文件；已迁移模板写入 subscriptions/template/。节点文件仍从普通本地文件入口导入。导入后重读配置可刷新其他页面，重读前请先保存草稿。</li>
+          <li>展开「新增配置」，填写唯一名称。可导入本地节点文件（JSON、YAML、YML、TXT）、单个节点或远程订阅。多个来源可以一起使用。</li>
+          <li>远程订阅可设置更新周期。「更多操作」可启停来源或更换地址。地址留空保留原值；更换地址会使用新缓存并保留原请求头，请确认新地址可信。</li>
+          <li>在「内置分组来源」中选择「全部来源」自动跟随新增订阅，或用「指定来源」限定范围，点「保存来源」。原有节点筛选仍生效，内网组建议只选可信来源。</li>
+        </ol>
+        <p>显示「仅作备用」时，先检查当前模板的主清单。保存后在总览启动或重启核心，再从总览和订阅页核对实际加载结果。</p>
+      </details>
+      <details><summary>06 · 日志　排查启动与连接问题</summary>
+        <p>选「日志」查看启动、回退和构建错误。优先查看首次失败的文件与行列；生成配置的行号不等于原文件行号。选「内核日志」查看核心警告与错误的脱敏摘要。</p>
+        <p>点「刷新日志」更新。摘要可能包含较早记录，核心关闭日志或另存时也可能没有记录。</p>
+      </details>
+      <details><summary>配置优先级与兜底机制</summary>
+        <p><strong>模板和节点分开选择。</strong>用户目录是 <code>config/</code>，默认目录是 <code>defaults/config/</code>。两个目录分别按以下顺序读取：</p>
+        <ol>
+          <li><strong>模板：</strong>手写 JSON 散件优先，未放置散件时使用订阅模板；两者都没有时使用内置基础模板。切回散件后，缺失的基础项可继承默认文件，不逐项拼接订阅模板。用户目录的 <code>config/config.json</code> 结构和核心校验通过时优先于上述模板。</li>
+          <li><strong>节点：</strong>非空 <code>providers.json</code> 优先；主清单缺失或为空才读取 <code>subscriptions/index.json</code>。两者不合并，损坏清单也不当作空清单。</li>
+        </ol>
+        <p><strong>兜底有什么用？</strong>用户配置出错时，尝试用独立的默认节点或默认模板恢复服务。启动成功不一定代表用户配置已生效。</p>
+        <ol>
+          <li>正常使用用户模板和用户节点。用户节点为空或主清单校验失败时，可保留用户模板，改用默认节点。</li>
+          <li>用户构建或启动失败时，可尝试默认模板配用户节点，再尝试完整默认配置。切到默认模板后，白名单、规则和内网设置也来自默认模板。</li>
+          <li>两边节点均为空时可进入初始化模式，代理分组阻断。配置损坏不等于双空；安全检查失败或无可用兜底时可能拒绝启动。不会因单个节点连接失败就自动换模板。</li>
+        </ol>
+        <p class="guide-tip"><strong>提前准备：</strong>切到「默认模板」，配置独立可用的节点、白名单和必要路由。发生回退后，到「日志」找出原因，修复用户配置并在总览启动或重启核心，再在总览确认已恢复。</p>
+      </details>
+      <div class="toolbar"><h2>策略与接管名单</h2><button id="history">查看历史</button></div>
+      <div id="backups"></div>
+      <p>历史恢复会替换当前模板的策略开关、白名单、规则和分组。回家路由单独备份。策略备份包含私人信息，位于 <code>/data/adb/sh_singbox_test/policy-backups/</code>。</p>
+    </details>
+  </main>
+  <dialog id="sub-viewer" aria-labelledby="sub-view-title"><h2 id="sub-view-title"></h2><p class="notice">只读查看 · 内容可能包含节点凭据，请勿分享截图。此处显示已保存的节点文件，不是完整运行配置。</p><textarea id="sub-view-text" aria-label="配置文件内容（只读）" readonly spellcheck="false" autocomplete="off" wrap="off"></textarea><div class="savebar"><button id="sub-view-close">关闭</button></div></dialog>
+  <dialog id="editor" aria-labelledby="editor-title"><h2 id="editor-title"></h2><div id="fields"></div><p id="editor-error" class="notice error" role="alert"></p><div class="savebar"><button id="cancel">取消</button><button id="accept" class="primary">加入草稿</button></div></dialog>
+  <footer>SH SING-BOX &nbsp; / &nbsp; POLICY STUDIO &nbsp; · &nbsp; BETA 1.6.10</footer>
+</body>
+</html>

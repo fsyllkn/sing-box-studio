@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "scripts": {"test": "bun test ./tests/test_home_ui.js ./tests/test_whitelist_ui.js ./tests/test_studio_traffic_ui.js ./tests/test_studio_proxies_ui.js"},
+  "devDependencies": {"happy-dom": "21.0.4"}
+}
