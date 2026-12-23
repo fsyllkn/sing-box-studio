@@ -1,0 +1,33 @@
+[
+  {
+    "type": "selector",
+    "tag": "🚀proxy",
+    "outbounds": [],
+    "interrupt_exist_connections": true,
+    "sources": "all"
+  },
+  {
+    "type": "selector",
+    "tag": "🤖AI",
+    "outbounds": [
+      "🚀proxy"
+    ],
+    "interrupt_exist_connections": true,
+    "sources": "all"
+  },
+  {
+    "type": "direct",
+    "tag": "direct"
+  },
+  {
+    "type": "selector",
+    "tag": "🐟漏网之鱼",
+    "outbounds": [
+      "🚀proxy",
+      "direct",
+      "🤖AI"
+    ],
+    "default": "🚀proxy",
+    "interrupt_exist_connections": true
+  }
+]

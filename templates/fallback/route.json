@@ -1,0 +1,35 @@
+{
+  "find_process": true,
+  "rules": [
+    {
+      "action": "sniff"
+    },
+    {
+      "type": "logical",
+      "mode": "or",
+      "rules": [
+        {
+          "protocol": [
+            "dns"
+          ]
+        },
+        {
+          "port": 53
+        }
+      ],
+      "action": "hijack-dns"
+    },
+    {
+      "ip_is_private": true,
+      "action": "route",
+      "outbound": "direct"
+    },
+    {
+      "action": "sniff-override-destination"
+    }
+  ],
+  "rule_set": [],
+  "default_domain_resolver": "dns-direct",
+  "default_http_client": "http_cli",
+  "final": "🚀proxy"
+}

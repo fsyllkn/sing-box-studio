@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "enabled": false,
+  "routes": [
+    {
+      "name": "家庭局域网",
+      "enabled": false,
+      "outbound": "🏠 Home LAN",
+      "ip_cidr": [],
+      "direct_wifi_ssid": []
+    },
+    {
+      "name": "远程家庭网络",
+      "enabled": false,
+      "outbound": "🇨🇦 CA Home",
+      "ip_cidr": [],
+      "direct_wifi_ssid": []
+    }
+  ]
+}

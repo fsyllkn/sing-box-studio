@@ -1,0 +1,9 @@
+# Byte-exact cross-platform builds: text files always check out with LF,
+# and binary build inputs are never converted. Git LFS is intentionally
+# not used for any file in this repository.
+* text=auto eol=lf
+
+# Pinned binary assets (sing-box/yq binaries, board, geo rule-sets):
+# no line-ending conversion, no text mangling, ever.
+assets/** -text
+*.zip -text

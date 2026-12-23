@@ -1,4 +1,4 @@
-"""Studio release: no device access, only pinned static assets and source files."""
+"""Studio release: no device access; templates and pinned assets ship in this repository."""
 import hashlib, json, os, re, subprocess, zipfile
 from pathlib import Path
 
@@ -15,67 +15,38 @@ if out.exists() or out.with_suffix('.zip.sha256').exists():
 sha = lambda b: hashlib.sha256(b).hexdigest()
 files = {}
 
-# The installer and the optional WebUI actions use the same draft definitions.
-presets = []
-for key, name, keywords, route_name in (
-    ('lan', '🏠 Home LAN', ['home', '回家'], '家庭局域网'),
-    ('ca', '🇨🇦 CA Home', ['cahome'], '远程家庭网络'),
-):
-    presets.append(dict(
-        group=dict(id='home-'+key, type='selector', name=name, enabled=False, sources=[],
-                   interrupt_exist_connections=True, filter=dict(mode='keyword', match='any',
-                   include=keywords, exclude=[], ignore_case=True)),
-        route=dict(name=route_name, enabled=False, outbound=name, ip_cidr=[], direct_wifi_ssid=[])))
+# Templates live in this repository (templates/) and are user-editable; the
+# builder only checks that each file exists and parses as JSON. The 16 files:
+#   templates/builtin/<key>.json   -> builtin/<key>.json  (default template,
+#                                     FakeIP/private-CN DNS exceptions)
+#   templates/fallback/<key>.json -> payload/defaults/config/subscriptions/
+#                                     template/<key>.json (independent fallback)
+#   templates/initial/{policy,home-network}.json -> initial/*.json
+#     (first-boot drafts; also the single source of the home presets below)
+TEMPLATE_KEYS = ('base', 'dns', 'groups', 'home-network', 'include-packages', 'policy', 'route')
+INITIAL_KEYS = ('policy', 'home-network')
+for key in TEMPLATE_KEYS:
+    for folder, dest in (('builtin', f'builtin/{key}.json'),
+                         ('fallback', f'payload/defaults/config/subscriptions/template/{key}.json')):
+        text = (ROOT / 'templates' / folder / f'{key}.json').read_text()
+        json.loads(text)  # parse check
+        files[dest] = text.encode()
+initial = {}
+for key in INITIAL_KEYS:
+    text = (ROOT / 'templates' / 'initial' / f'{key}.json').read_text()
+    initial[key] = json.loads(text)
+    files[f'initial/{key}.json'] = text.encode()
 
-
-def templates():
-    frozen = sorted((ROOT.parent / '.sh-test-builtin-v1').glob('*.json'))
-    raw = {p.stem: p.read_bytes() for p in frozen}
-    if sha(b''.join(raw.values())) != '0a499c8d83c1283e670ba7a891febcf107e4c4f05bd643b7946253dcdba5435f':
-        raise ValueError('unexpected template revision')
-    t = {k: json.loads(v) for k, v in raw.items()}
-    base = t['base']
-    base['experimental'] = dict(cache_file=dict(enabled=True, store_fakeip=True, store_dns=True, cache_id='studio'),
-                                clash_api=dict(external_controller='127.0.0.1:9999', external_ui='board', default_mode='rule'))
-    # No detour: sing-box rejects an http client dialer that detours to the
-    # built-in empty direct outbound (see common/dialer/detour.go). A bare
-    # tag keeps the default_http_client reference valid and dials direct.
-    base['http_clients'] = [dict(tag='http_cli')]
-    groups = t['groups']
-    for g in groups[:4]:
-        g.pop('include', None)
-        g.pop('exclude', None)
-    retired = {'🇨🇦cahome', '🏠home-lan'}
-    groups[:] = [g for g in groups if g['tag'] not in retired]
-    for g in groups:
-        if 'outbounds' in g:
-            g['outbounds'] = [v for v in g['outbounds'] if v not in retired]
-    route = t['route']
-    route['rules'] = [route['rules'][i] for i in (0,1,2,3,5,7,8,9,13,20,21,25,26,27,28,29)]
-    t['dns'] = dict(servers=[dict(type='udp',tag='dns-direct',server='223.5.5.5'),
-                             dict(type='https',tag='dns-proxy',server='1.1.1.1',detour=groups[0]['tag'])],
-                    rules=[],
-                    final='dns-proxy', reverse_mapping=True, strategy='prefer_ipv4')
-    def emit(folder):
-        for k,v in t.items():
-            files[f'{folder}/{k}.json'] = (json.dumps(v, ensure_ascii=False, indent=2)+'\n').encode()
-    # Only the main built-in template has the private/CN exceptions required for FakeIP.
-    fallback_dns = t['dns']
-    t['dns'] = dict(fallback_dns, servers=fallback_dns['servers'] + [
-        dict(type='fakeip', tag='dns-fakeip', inet4_range='198.18.0.0/15', inet6_range='fc00::/18')],
-        rules=[dict(rule_set=['ads'], action='reject'),
-               dict(rule_set=['private','cn'], server='dns-direct'),
-               dict(query_type=['HTTPS','SVCB'], action='predefined', rcode='NOERROR'),
-               dict(query_type=['A','AAAA'], action='route', server='dns-fakeip')])
-    emit('builtin')
-    for name, field, key in [('policy', 'groups', 'group'), ('home-network', 'routes', 'route')]:
-        draft = {**t[name], field: [p[key] for p in presets]}
-        files[f'initial/{name}.json'] = (json.dumps(draft, ensure_ascii=False, indent=2)+'\n').encode()
-    # Independent fallback has no dependency on remote rule sets or home groups.
-    route.update(rules=route['rules'][:4], rule_set=[], final=groups[0]['tag'])
-    t['dns'] = fallback_dns
-    t['groups'] = [g for g in groups if g['tag'] in ('🚀proxy','direct')]
-    emit('payload/defaults/config/subscriptions/template')
+# The installer and the optional WebUI actions use the same draft definitions:
+# the home presets are derived from the initial drafts, in file order, so the
+# WebUI constants and the shipped initial/*.json can never drift apart. Field
+# order follows the JSON files (group first, then route) to keep the WebUI
+# payload byte-stable.
+_groups, _routes = initial['policy'].get('groups'), initial['home-network'].get('routes')
+if (not isinstance(_groups, list) or not isinstance(_routes, list)
+        or not _groups or len(_groups) != len(_routes)):
+    raise ValueError('initial policy/home-network drafts must define the same non-empty preset list')
+presets = [dict(group=g, route=r) for g, r in zip(_groups, _routes)]
 
 
 studio_copy = json.loads(Path('studio-copy.json').read_text())
@@ -269,7 +240,6 @@ fi''')
     return text.encode()
 
 
-templates()
 files['scripts/studio-link.sh'] = Path('studio-link.sh').read_bytes()
 files['scripts/studio-traffic.sh'] = Path('studio-traffic.sh').read_bytes()
 files['scripts/studio-proxies.sh'] = Path('studio-proxies.sh').read_bytes()
@@ -281,12 +251,10 @@ for folder in ('test-module-src','full-module-src'):
         if key.startswith(('scripts/migrate-', 'scripts/upgrade-data')): continue
         if key.startswith(('scripts/','webroot/')) or key in ('customize.sh','hotinstall.sh','service.sh','watcher.sh','skip_mount','module.prop','README.txt'):
             files[key] = render(p)
+# Pinned static assets ship in assets/ (bin, board, geo); every file is
+# still hash-checked against studio-assets.json before it enters the release.
 for key, digest in json.loads(Path('studio-assets.json').read_text()).items():
-    if key.startswith(('bin/','board/')):
-        path = Path('../singbox-template-ksu-20261212/data') / key
-    elif key.startswith('geo/'):
-        path = Path('output/studio-geo') / Path(key).name
-    else: raise ValueError(key)
+    path = Path('assets') / key
     data = path.read_bytes()
     if sha(data) != digest: raise ValueError(key)
     files['payload/'+key] = data

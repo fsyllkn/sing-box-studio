@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "enabled": true,
+  "groups": [
+    {
+      "id": "home-lan",
+      "type": "selector",
+      "name": "🏠 Home LAN",
+      "enabled": false,
+      "sources": [],
+      "interrupt_exist_connections": true,
+      "filter": {
+        "mode": "keyword",
+        "match": "any",
+        "include": [
+          "home",
+          "回家"
+        ],
+        "exclude": [],
+        "ignore_case": true
+      }
+    },
+    {
+      "id": "home-ca",
+      "type": "selector",
+      "name": "🇨🇦 CA Home",
+      "enabled": false,
+      "sources": [],
+      "interrupt_exist_connections": true,
+      "filter": {
+        "mode": "keyword",
+        "match": "any",
+        "include": [
+          "cahome"
+        ],
+        "exclude": [],
+        "ignore_case": true
+      }
+    }
+  ],
+  "rules": [],
+  "apps": []
+}

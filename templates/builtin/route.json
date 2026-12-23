@@ -1,0 +1,152 @@
+{
+  "find_process": true,
+  "rules": [
+    {
+      "action": "sniff"
+    },
+    {
+      "type": "logical",
+      "mode": "or",
+      "rules": [
+        {
+          "protocol": [
+            "dns"
+          ]
+        },
+        {
+          "port": 53
+        }
+      ],
+      "action": "hijack-dns"
+    },
+    {
+      "ip_is_private": true,
+      "action": "route",
+      "outbound": "direct"
+    },
+    {
+      "action": "sniff-override-destination"
+    },
+    {
+      "protocol": "quic",
+      "rule_set": [
+        "ai"
+      ],
+      "action": "reject"
+    },
+    {
+      "protocol": "quic",
+      "rule_set": [
+        "networktest"
+      ],
+      "action": "reject"
+    },
+    {
+      "rule_set": [
+        "telegram-domains"
+      ],
+      "action": "route",
+      "outbound": "🚀proxy"
+    },
+    {
+      "rule_set": [
+        "telegramip"
+      ],
+      "action": "route",
+      "outbound": "🚀proxy"
+    },
+    {
+      "rule_set": [
+        "ai"
+      ],
+      "action": "route",
+      "outbound": "🤖AI"
+    },
+    {
+      "rule_set": [
+        "networktest"
+      ],
+      "action": "route",
+      "outbound": "🚀proxy"
+    },
+    {
+      "rule_set": [
+        "ads"
+      ],
+      "action": "reject"
+    },
+    {
+      "rule_set": [
+        "google-cn"
+      ],
+      "action": "route",
+      "outbound": "🚀proxy"
+    },
+    {
+      "rule_set": [
+        "proxy"
+      ],
+      "action": "route",
+      "outbound": "🚀proxy"
+    },
+    {
+      "rule_set": [
+        "private"
+      ],
+      "action": "route",
+      "outbound": "direct"
+    },
+    {
+      "rule_set": [
+        "cn"
+      ],
+      "action": "route",
+      "outbound": "direct"
+    },
+    {
+      "rule_set": [
+        "cnip"
+      ],
+      "action": "route",
+      "outbound": "direct"
+    }
+  ],
+  "rule_set": [
+    {
+      "type": "remote",
+      "tag": [
+        "ads",
+        "ai",
+        "cnip",
+        "proxy",
+        "networktest",
+        "private",
+        "google-cn",
+        "cn"
+      ],
+      "format": "binary",
+      "url": "https://github.com/DustinWin/ruleset_geodata/releases/download/sing-box-ruleset/{tag}.srs",
+      "path": "geo/dustin.{tag}",
+      "update_interval": "24h"
+    },
+    {
+      "type": "remote",
+      "tag": "telegramip",
+      "format": "binary",
+      "url": "https://github.com/DustinWin/ruleset_geodata/releases/download/sing-box-ruleset/telegramip.srs",
+      "path": "geo/dustin.telegramip",
+      "update_interval": "24h"
+    },
+    {
+      "type": "remote",
+      "tag": "telegram-domains",
+      "format": "binary",
+      "url": "https://raw.githubusercontent.com/yyhhyyyyyy/sing-box-ruleset/main/non_ip/telegram.srs",
+      "path": "geo/telegram-domains.srs",
+      "update_interval": "24h"
+    }
+  ],
+  "default_domain_resolver": "dns-direct",
+  "default_http_client": "http_cli",
+  "final": "🐟漏网之鱼"
+}

@@ -1,0 +1,29 @@
+name: build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Build the release zip
+        env:
+          STUDIO_OUT_DIR: ${{ github.workspace }}/release
+        run: |
+          mkdir -p release
+          python3 -B build-studio.py
+          cat release/*.sha256
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-release-zip
+          path: |
+            release/*.zip
+            release/*.zip.sha256
+          if-no-files-found: error

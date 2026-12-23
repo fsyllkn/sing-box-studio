@@ -1,0 +1,13 @@
+[
+  {
+    "type": "selector",
+    "tag": "🚀proxy",
+    "outbounds": [],
+    "interrupt_exist_connections": true,
+    "sources": "all"
+  },
+  {
+    "type": "direct",
+    "tag": "direct"
+  }
+]

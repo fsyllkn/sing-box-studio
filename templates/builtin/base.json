@@ -1,0 +1,45 @@
+{
+  "log": {
+    "disabled": false,
+    "level": "debug",
+    "timestamp": true
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "store_fakeip": true,
+      "store_dns": true,
+      "cache_id": "studio"
+    },
+    "clash_api": {
+      "external_controller": "127.0.0.1:9999",
+      "external_ui": "board",
+      "default_mode": "rule"
+    }
+  },
+  "http_clients": [
+    {
+      "tag": "http_cli"
+    }
+  ],
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "local": {
+        "enabled": true,
+        "data_plane": "cgroup",
+        "dns_mode": "respect_policy",
+        "ipv6": true,
+        "bypass_private_address": false
+      },
+      "shared": {
+        "enabled": false
+      },
+      "network": [
+        "tcp",
+        "udp"
+      ],
+      "udp_timeout": "5m"
+    }
+  ]
+}

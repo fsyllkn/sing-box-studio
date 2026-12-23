@@ -1,0 +1,19 @@
+{
+  "servers": [
+    {
+      "type": "udp",
+      "tag": "dns-direct",
+      "server": "223.5.5.5"
+    },
+    {
+      "type": "https",
+      "tag": "dns-proxy",
+      "server": "1.1.1.1",
+      "detour": "🚀proxy"
+    }
+  ],
+  "rules": [],
+  "final": "dns-proxy",
+  "reverse_mapping": true,
+  "strategy": "prefer_ipv4"
+}
