@@ -31,6 +31,12 @@ python3 -B build-studio.py          # -B 避免生成 __pycache__
 - 44 个二进制/面板/Geo 资产全部按 `studio-assets.json` 逐文件 SHA-256 校验，不匹配即中止。
 - 也可在 GitHub 页面 **Actions → build → Run workflow** 手动触发构建（仅 `workflow_dispatch`，只读权限，无 secrets），产物以 artifact 形式上传（ZIP + sha256）。
 
+## 在线更新与发布
+
+- 模块 `module.prop` 的 `updateJson` 指向仓库根目录 `update.json`（raw 地址），其中 `zipUrl` 指向 GitHub Release 的发布 ZIP，KernelSU Manager 据此检测更新。
+- 发布流程：bump `studio-version.json` 后推送 `v<版本>` tag，release workflow 构建、校验 ZIP 内 `module.prop`、发布 Release 并把 `update.json` 更新回 `main`。
+- 首次发布前 `update.json` 的 `zipUrl` 尚不存在，须先打对应 tag 跑通发布后在线更新才生效。
+
 ## 目录结构
 
 ```
