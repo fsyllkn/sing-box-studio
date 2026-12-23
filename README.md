@@ -18,15 +18,22 @@ Sing Box Studio 是面向 Android arm64 的 sing-box 代理模块，**仅限 Ker
 
 ## 构建说明（重要）
 
-发布 ZIP 由 `build-studio.py` 生成，需要 **git、Python 3、bun**（bun 仅用于前端测试）。但请注意：
+发布 ZIP 由 `build-studio.py` 生成，需要 **git、Python 3、bun**（bun 仅用于前端测试）。
 
-- `build-studio.py` 会从**仓库外部**读取未随源码发布的资源，并逐一做 **SHA-256 hash 校验**，任何不匹配即中止构建：
-  - 内置模板：`../.sh-test-builtin-v1/`（frozen JSON 模板，**整体合并 hash 校验，校验值写在 `build-studio.py` 内**）；
-  - 核心与面板：`../singbox-template-ksu-20261212/data/` 下的 `bin/`、`board/`（**逐文件期望 hash 见 `studio-assets.json`**）；
-  - Geo 资产：`output/studio-geo/`（逐文件期望 hash 同样见 `studio-assets.json`）。
-- 因此**模板 JSON、sing-box/yq 二进制、zashboard 面板与 GeoIP/Geosite 资产均不在本仓库内，仅 clone 本仓库无法直接构建发布包**。`studio-assets.json` 公开了外部核心/面板/Geo 资产的期望 hash，可用于自行获取并核对同版本资产；内置模板的版本校验则以 `build-studio.py` 内的整体 hash 为准。
-- 构建命令（在仓库根目录执行）：`python3 -B build-studio.py`（`-B` 避免生成 `__pycache__`）。
+- 构建资产放在仓库内 `assets/`（清单与目录结构见 `assets/README.md`），`build-studio.py` 逐一做 **SHA-256 hash 校验**，任何不匹配即中止构建：
+  - 内置模板：`assets/builtin/*.json`（frozen JSON 模板，**整体合并 hash 校验，校验值写在 `build-studio.py` 内**）；
+  - 核心与面板：`assets/data/` 下的 `bin/`、`board/`（**逐文件期望 hash 见 `studio-assets.json`**）；
+  - Geo 资产：`assets/geo/`（逐文件期望 hash 同样见 `studio-assets.json`）。
+- 本地旧布局可用环境变量覆盖：`STUDIO_BUILTIN_DIR`、`STUDIO_DATA_DIR`、`STUDIO_GEO_DIR`。
+- **放入 `assets/` 资产后可构建**；资产未放入或 hash 不匹配时构建会失败，不会生成发布包。
+- 构建命令（在仓库根目录执行）：`python3 -B build-studio.py`（`-B` 避免生成 `__pycache__`）。输出目录可用 `STUDIO_OUT_DIR` 指定。
 - 输出物为 `SH-Singbox-Studio-<版本>-arm64-KSU.zip` 及配套 `.sha256`，构建拒绝覆盖已存在的发布文件。
+
+## 在线更新与发布
+
+- 模块 `module.prop` 的 `updateJson` 指向仓库根目录 `update.json`（raw 地址），其中 `zipUrl` 指向 GitHub Release 的发布 ZIP。
+- 推送 `v<版本>` tag（须与 `studio-version.json` 一致）后，`.github/workflows/release.yml` 自动构建、校验 ZIP 内 `module.prop`、发布 Release 并把 `update.json` 更新回 `main`。
+- 首次发布前 `update.json` 的 `zipUrl` 尚不存在，须先打对应 tag 跑通发布后在线更新才生效。
 
 ## 测试
 

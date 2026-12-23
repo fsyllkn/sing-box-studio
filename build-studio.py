@@ -29,7 +29,8 @@ for key, name, keywords, route_name in (
 
 
 def templates():
-    frozen = sorted((ROOT.parent / '.sh-test-builtin-v1').glob('*.json'))
+    builtin_dir = Path(os.environ.get('STUDIO_BUILTIN_DIR', ROOT / 'assets' / 'builtin'))
+    frozen = sorted(builtin_dir.glob('*.json'))
     raw = {p.stem: p.read_bytes() for p in frozen}
     if sha(b''.join(raw.values())) != '0a499c8d83c1283e670ba7a891febcf107e4c4f05bd643b7946253dcdba5435f':
         raise ValueError('unexpected template revision')
@@ -89,9 +90,9 @@ def render(p):
     if p.name == 'module.prop':
         text = re.sub(r'version=.*\nversionCode=.*',f'version={VERSION}\nversionCode={VERSION_CODE}',text)
         # Online update metadata consumed by KernelSU/APatch/Magisk managers.
-        # Placeholder host: publish update.json (see docs/UPDATE.md) and swap
-        # this one line for the real address, e.g. a GitHub Pages or raw URL.
-        text = text.rstrip('\n') + '\nupdateJson=https://example.com/SH-Singbox-Studio/update.json\n'
+        # update.json lives on main and is refreshed by the release workflow
+        # to point at the latest GitHub Release ZIP.
+        text = text.rstrip('\n') + '\nupdateJson=https://raw.githubusercontent.com/fsyllkn/sing-box-studio/main/update.json\n'
     if p.name == 'customize.sh' and p.parent.name == 'full-module-src':
         def installer_line(old, new):
             nonlocal text
@@ -283,9 +284,9 @@ for folder in ('test-module-src','full-module-src'):
             files[key] = render(p)
 for key, digest in json.loads(Path('studio-assets.json').read_text()).items():
     if key.startswith(('bin/','board/')):
-        path = Path('../singbox-template-ksu-20261212/data') / key
+        path = Path(os.environ.get('STUDIO_DATA_DIR', ROOT / 'assets' / 'data')) / key
     elif key.startswith('geo/'):
-        path = Path('output/studio-geo') / Path(key).name
+        path = Path(os.environ.get('STUDIO_GEO_DIR', ROOT / 'assets' / 'geo')) / Path(key).name
     else: raise ValueError(key)
     data = path.read_bytes()
     if sha(data) != digest: raise ValueError(key)
