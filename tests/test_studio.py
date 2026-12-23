@@ -308,7 +308,7 @@ class StudioUpgrade(unittest.TestCase):
         self.addCleanup(shutil.rmtree, work)
         root = work / 'data'
         (root / 'bin').mkdir(parents=True)
-        shutil.copyfile(ROOT / 'test-module-src/bin/yq', root / 'bin/yq')
+        shutil.copyfile(ROOT / 'assets/bin/yq', root / 'bin/yq')
         (root / 'bin/yq').chmod(0o700)
         (root / 'scripts').mkdir(parents=True)
         for name in ('subscription-sources.sh', 'validate-home-settings.sh'):

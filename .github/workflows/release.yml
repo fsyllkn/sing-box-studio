@@ -1,0 +1,212 @@
+name: release
+
+# Publishes a GitHub Release from a tag that already exists on a trusted main
+# commit, then refreshes update.json on main (fast-forward only). The release
+# zip and its .sha256 sidecar are never overwritten once published.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "确认发布：已存在且与 studio-version.json 版本一致、指向当前 main HEAD 的 tag（如 v0.11.16）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# Serialize releases: no in-flight run is cancelled, later runs wait.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      # Full clone: build-studio.py uses `git ls-files`, and the trust checks
+      # below need main history and `git ls-remote` against the remote.
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Trust gate (git only): runs before any repository Python is invoked,
+      # so a non-main or moved-tag build is rejected before its helper code,
+      # version file or build script is ever executed.
+      - name: Verify the release commit is trusted (HEAD on main, remote tag on same SHA)
+        shell: bash
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::手动发布只能从 main 分支运行"
+            exit 1
+          fi
+          git fetch origin main
+          head="$(git rev-parse HEAD)"
+          if ! git merge-base --is-ancestor "${head}" origin/main; then
+            echo "::error::发布提交 ${head} 不在 main 历史中"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="${TAG_INPUT}"
+          fi
+          # Both triggers require an existing remote tag that currently
+          # dereferences to this exact commit; this workflow never creates or
+          # moves tags. A replayed old tag is rejected here as well.
+          remote="$(git ls-remote origin "refs/tags/${tag}^{}" | cut -f1)"
+          if [ -z "${remote}" ]; then
+            remote="$(git ls-remote origin "refs/tags/${tag}" | cut -f1)"
+          fi
+          if [ -z "${remote}" ]; then
+            echo "::error::远端不存在 tag ${tag}"
+            exit 1
+          fi
+          if [ "${remote}" != "${head}" ]; then
+            echo "::error::tag ${tag} 指向 ${remote}，与当前提交 ${head} 不一致"
+            exit 1
+          fi
+
+      - name: Resolve and verify version and tag
+        id: resolve
+        shell: bash
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          resolved="$(python3 tools/release.py resolve)"
+          mapfile -t meta <<<"${resolved}"
+          if [ "${#meta[@]}" -ne 3 ]; then
+            echo "::error::unexpected resolve output"
+            exit 1
+          fi
+          version="${meta[0]}"
+          version_code="${meta[1]}"
+          zip_name="${meta[2]}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="${TAG_INPUT}"
+          fi
+          python3 tools/release.py check-tag "${tag}" "${version}"
+          {
+            echo "version=${version}"
+            echo "version_code=${version_code}"
+            echo "zip=${zip_name}"
+            echo "tag=${tag}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Verify the version increments over the published baseline
+        shell: bash
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          VERSION_CODE: ${{ steps.resolve.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          # Baseline is what main currently publishes (origin/main:update.json),
+          # not the checked-out tree: replaying an old tag carries an old
+          # update.json in its tree and must be rejected before a release is
+          # created. Identical values mean a same-content rerun (allowed,
+          # ends as a no-op); anything lower is a rollback and rejected.
+          git show origin/main:update.json > "${RUNNER_TEMP}/published.json"
+          python3 tools/release.py check-increment \
+            "${VERSION}" "${VERSION_CODE}" "${RUNNER_TEMP}/published.json"
+
+      - name: Build release ZIP (isolated output directory)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist="${RUNNER_TEMP}/studio-dist"
+          mkdir -p "${dist}"
+          STUDIO_OUT_DIR="${dist}" python3 -B build-studio.py
+          ls -l "${dist}"
+
+      - name: Verify ZIP, sha256 sidecar and module.prop
+        shell: bash
+        env:
+          ZIP_NAME: ${{ steps.resolve.outputs.zip }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          VERSION_CODE: ${{ steps.resolve.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          python3 tools/release.py verify-zip \
+            "${RUNNER_TEMP}/studio-dist/${ZIP_NAME}" "${VERSION}" "${VERSION_CODE}"
+
+      - name: Publish GitHub Release (never clobber existing assets)
+        shell: bash
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          ZIP_NAME: ${{ steps.resolve.outputs.zip }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          dist="${RUNNER_TEMP}/studio-dist"
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "Release ${TAG} 已存在：保留现有附件，仅做一致性校验。"
+          else
+            gh release create "${TAG}" \
+              "${dist}/${ZIP_NAME}" "${dist}/${ZIP_NAME}.sha256" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --verify-tag \
+              --title "Sing Box Studio ${VERSION}" \
+              --notes-file "${GITHUB_WORKSPACE}/CHANGELOG.md"
+          fi
+
+      - name: Verify released assets by download
+        shell: bash
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          ZIP_NAME: ${{ steps.resolve.outputs.zip }}
+        run: |
+          set -euo pipefail
+          dist="${RUNNER_TEMP}/studio-dist"
+          check="${RUNNER_TEMP}/studio-check"
+          mkdir -p "${check}"
+          # Both attachments must exist and be identical to the local build;
+          # a rerun only continues when nothing would be overwritten.
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --dir "${check}" --pattern "${ZIP_NAME}" --pattern "${ZIP_NAME}.sha256"
+          python3 tools/release.py compare-assets \
+            "${dist}/${ZIP_NAME}" "${dist}/${ZIP_NAME}.sha256" \
+            "${check}/${ZIP_NAME}" "${check}/${ZIP_NAME}.sha256"
+
+      - name: Refresh update.json on main (fast-forward only)
+        shell: bash
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          VERSION_CODE: ${{ steps.resolve.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          # Only a final (non-draft, non-prerelease) release may be published
+          # through update.json. gh runs the jq filter with its built-in jq,
+          # so "false" (both flags false) is the only accepted answer.
+          state="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')"
+          if [ "${state}" != "false" ]; then
+            echo "::error::拒绝回写 update.json：Release ${TAG} 为 draft/prerelease (isDraft or isPrerelease=${state})"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Base the writeback on the latest main and never force-push.
+          git fetch origin main
+          git checkout -B main origin/main
+          python3 tools/release.py check-increment "${VERSION}" "${VERSION_CODE}" update.json
+          python3 tools/release.py render-update-json update.json \
+            "${GITHUB_REPOSITORY}" "${TAG}" "${VERSION}" "${VERSION_CODE}"
+          git add update.json
+          if git diff --cached --quiet -- update.json; then
+            echo "update.json 已指向 ${TAG}，无需提交。"
+          else
+            git commit -m "chore: point update.json at ${TAG}"
+            git push origin HEAD:main
+          fi
