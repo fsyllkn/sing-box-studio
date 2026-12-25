@@ -21,6 +21,12 @@
   // through textContent only and every dictionary access goes through an
   // own-property check. The UI only updates after the confirmed readback; a
   // switch that was not confirmed tells the user to refresh.
+  // The compact summary is split into count / current node / colored delay
+  // spans (the delay is never squeezed out on narrow screens), and every
+  // node card carries its own protocol chip, a check mark when selected and
+  // one right-side delay control: untested it offers 测延迟, a fresh value
+  // (its own test or a group batch) shows the colored delay and re-tests on
+  // click, and a failure keeps offering a clickable 重试.
   window.createStudioGroupPicker = function (deps) {
     const context = deps.context, openApi = deps.openApi;
     const BLOCK = 'Policy Studio · 阻断', COMPATIBLE = 'Compatible', PAGE = 20;
@@ -56,15 +62,26 @@
       // A non-positive delay is no data, never a ranking or display value.
       return last && Number.isFinite(last.delay) && last.delay > 0 ? last.delay : Infinity;
     }
-    function metaText(name) {
-      if (failed.has(name)) return '延迟测试失败';
+    function testText(name) {  // the single control doubles as the readout
+      if (failed.has(name)) return '重试';
       const delay = delayOf(name);
-      return Number.isFinite(delay) ? delay + 'ms' : '未测';
+      return Number.isFinite(delay) ? delay + 'ms' : '测延迟';
     }
-    function metaClass(name) {  // fresh-delay coloring: <=100 / <=300 / >300
+    function testAria(name) {  // the action the control performs right now
+      if (failed.has(name)) return '重试延迟测试';
+      return Number.isFinite(delayOf(name)) ? '重新测试延迟' : '测试延迟';
+    }
+    function paintTest(button, name) {  // offer, colored value or retry - one control
+      const cls = metaClass(name);
+      button.textContent = testText(name);
+      button.className = 'studio-node-test' + (cls ? ' ' + cls : '');
+      button.setAttribute('aria-label', testAria(name));
+    }
+    function metaClass(name) {  // fresh-delay coloring: <=200 / <400 / <800 / >=800
       if (failed.has(name)) return 'fail';
       const delay = delayOf(name);
-      return Number.isFinite(delay) ? (delay <= 100 ? 'fast' : delay <= 300 ? 'mid' : 'slow') : '';
+      return Number.isFinite(delay)
+        ? (delay <= 200 ? 'fast' : delay < 400 ? 'mid' : delay < 800 ? 'slow' : 'high') : '';
     }
     const failed = new Set();  // node tags whose last delay test failed
     function remember(name, ms) {  // cache the fresh delay; defineProperty keeps "__proto__" own
@@ -83,22 +100,32 @@
       const entry = entryOf(tag);
       const summary = card.querySelector('.studio-group-summary');
       if (summary) {
-        if (card.dataset.enabled === 'false') summary.textContent = '已停用';
-        else if (!dict) summary.textContent = '未读取';
-        else if (!entry) summary.textContent = '运行配置中无此组';
+        // The summary line is split into real elements: the count, the
+        // current node and the delay keep their own spans, so a narrow
+        // screen truncates the node name but never crowds the colored delay
+        // out. The concatenated textContent stays identical to the old
+        // single string - the delay keeps the fresh-delay coloring classes.
+        const parts = list => { summary.replaceChildren(); summary.append(...list); };
+        const span = (cls, text) => el('span', text, cls);
+        if (card.dataset.enabled === 'false') parts([span(null, '已停用')]);
+        else if (!dict) parts([span(null, '未读取')]);
+        else if (!entry) parts([span(null, '运行配置中无此组')]);
         else {
           const members = membersOf(entry);
-          if (!members) summary.textContent = entry.type || '无节点';
+          if (!members) parts([span(null, entry.type || '无节点')]);
           else {
             const now = typeof entry.now === 'string' ? entry.now : '';
-            let text = members.length + ' 个节点';
-            if (now === BLOCK) text += ' · 已阻断';  // the placeholder is never a usable current node
-            else if (now === COMPATIBLE) text += ' · 无匹配 · 兼容直连（不走代理）';
-            else if (now) text += ' · 当前 ' + now + (failed.has(now) ? ' 延迟测试失败'
-              : Number.isFinite(delayOf(now)) ? ' ' + delayOf(now) + 'ms' : ' 未测');
-            else text += ' · 未指定当前节点';
-            if (entry.type !== 'Selector') text += ' · 只读';
-            summary.textContent = text;
+            const list = [span('sg-count', members.length + ' 个节点')];
+            if (now === BLOCK) list.push(span(null, ' · '), span('sg-now', '已阻断'));  // the placeholder is never a usable current node
+            else if (now === COMPATIBLE) list.push(span(null, ' · '), span('sg-now', '无匹配 · 兼容直连（不走代理）'));
+            else if (now) {
+              list.push(span(null, ' · '), span('sg-now', '当前 ' + now), span(null, ' '));
+              if (failed.has(now)) list.push(span('sg-delay fail', '延迟测试失败'));
+              else if (Number.isFinite(delayOf(now))) list.push(span('sg-delay ' + metaClass(now), delayOf(now) + 'ms'));
+              else list.push(span('sg-delay', '未测'));
+            } else list.push(span(null, ' · '), span('sg-now', '未指定当前节点'));
+            if (entry.type !== 'Selector') list.push(span(null, ' · '), span('sg-flag', '只读'));
+            parts(list);
           }
         }
       }
@@ -157,22 +184,34 @@
       holder.append(tools, list, more);
     }
     function nodeRow(entry, name, isSelector) {
-      const row = el('div', null, 'studio-node' + (entry.now === name ? ' current' : ''));
+      const current = entry.now === name;
+      const row = el('div', null, 'studio-node' + (current ? ' current' : ''));
       row.dataset.name = name;
+      // The name sits in its own head row: the selected check mark stays out
+      // of the pick button (its label must remain the plain node name).
+      const head = el('div', null, 'studio-node-head');
+      if (current) head.append(el('span', '✓', 'studio-node-check'));
       let pick;
       if (isSelector) {
         pick = el('button', name, 'studio-node-pick');
         pick.type = 'button'; pick.title = name;
         pick.addEventListener('click', () => switchTo(row, name));
       } else pick = el('span', name, 'studio-node-pick');
-      const cls = metaClass(name);
-      const meta = el('small', metaText(name), 'studio-node-meta' + (cls ? ' ' + cls : ''));
-      const test = el('button', '测延迟', 'studio-node-test');  // its own touch target
+      head.append(pick);
+      // The single right-side control doubles as the delay readout: untested
+      // it offers 测延迟, a fresh value (its own test or a group batch) shows
+      // the colored delay and re-tests on click, a failure keeps offering a
+      // clickable 重试. The protocol chip may ellipsize; the value never
+      // overflows even the narrowest card.
+      const test = el('button', null, 'studio-node-test');
       test.type = 'button';
-      test.addEventListener('click', () => testNode(row, name, test, meta));
+      paintTest(test, name);
+      test.addEventListener('click', () => testNode(row, name, test));
       const foot = el('div', null, 'studio-node-foot');
-      foot.append(meta, test);
-      row.append(pick, foot);
+      const type = entryOf(name)?.type;  // the node's own protocol, if the core reports one
+      if (typeof type === 'string' && type) foot.append(el('small', type, 'studio-node-protocol'));
+      foot.append(test);
+      row.append(head, foot);
       return row;
     }
     const operable = mine => mine === gen && state().visible && !state().blocked && !state().dirty;  // re-checked after the api() hop
@@ -209,13 +248,14 @@
         flushPending();
       }
     }
-    async function testNode(row, name, button, meta) {
+    async function testNode(row, name, button) {
       if (busy) return;
       const card = row.closest('article.studio-group');
       busy = true;
       const mine = gen;
-      button.disabled = true;
-      meta.textContent = '测试中…'; meta.className = 'studio-node-meta';
+      button.disabled = true;  // the same control, in place, reports the run
+      button.textContent = '测试中…'; button.className = 'studio-node-test';
+      button.setAttribute('aria-label', '正在测试延迟');
       try {
         const proxies = await api();
         if (!operable(mine) || !card?.isConnected) { status('状态已变化，延迟测试已取消。'); return; }
@@ -232,6 +272,7 @@
       } finally {
         busy = false;
         button.disabled = false;
+        if (button.textContent === '测试中…') paintTest(button, name);  // a cancelled run restores the readout
         flushPending();
       }
     }

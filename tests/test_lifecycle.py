@@ -20,7 +20,10 @@ class Lifecycle(unittest.TestCase):
             s=(SRC/'scripts'/f).read_text()
             for old,new in [('/data/adb/modules/A_sh_singbox_copy_test',m),('/data/adb/modules/A_sh_singbox',t/'other'),('/data/adb/sh_singbox_test',b),('/sys/fs/cgroup/sing-box',t/'cg'),('/data/adb/ksu/bin/ksud',t/'no-ksud')]:
                 s=s.replace(old,str(new))
-            (m/'scripts'/f).write_text(s.replace('start+1800','start+100').replace('pidof sing-box','pidof synthetic-no-conflict'))
+            # The supervisor-group move is verified through /proc; stub it so the
+            # isolated tree can pass the exact check without a real cgroup write.
+            (m/'scripts'/f).write_text(s.replace('start+1800','start+100').replace('pidof sing-box','pidof synthetic-no-conflict').replace('/proc/$$/cgroup',str(t/'proc-cgroup')))
+        (t/'proc-cgroup').write_text('0::/cg-supervisor\n')
         shutil.copyfile(SRC/'service.sh',m/'service.sh')
         (b/'scripts/build-yq.sh').write_text('cp input.json runtime/config.json || exit 1\necho "Configuration validated and installed; provider source: user"\n')
         (b/'scripts/prepare-rules.sh').write_text('touch unexpected')

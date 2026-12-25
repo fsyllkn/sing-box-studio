@@ -34,8 +34,8 @@ async function waitFor(condition, label, timeout = 8000) {
 const PANEL = 9099;
 const dict = {
   '🚀主组': {type: 'Selector', now: 'old*', all: ['old*', 'AI "x" / 新', '🈯斜杠/名称 🎉', 'Policy Studio · 阻断', 'Compatible']},
-  'old*': {name: 'old*', history: [{time: 1, delay: 400}]},
-  'AI "x" / 新': {name: 'AI "x" / 新', history: [{time: 1, delay: 99}]},
+  'old*': {name: 'old*', type: 'Shadowsocks', history: [{time: 1, delay: 400}]},
+  'AI "x" / 新': {name: 'AI "x" / 新', type: 'VLESS', history: [{time: 1, delay: 99}]},
   '🈯斜杠/名称 🎉': {name: '🈯斜杠/名称 🎉', history: []},
   'Policy Studio · 阻断': {name: 'Policy Studio · 阻断', history: []},
   'Compatible': {type: 'Direct', name: 'Compatible', history: []},
@@ -46,9 +46,43 @@ const dict = {
 const revision = 'a'.repeat(64);
 const requests = [];   // [method, url, body] - every panel call, for the PUT audit
 const puts = () => requests.filter(r => r[0] === 'PUT');
+const dels = () => requests.filter(r => r[0] === 'DELETE');
 const reads = () => requests.filter(r => r[1] === `http://127.0.0.1:${PANEL}/proxies`);
+const spans = [];      // [method, url, startedAt, finishedAt] - the serial-pass audit
 let stateAnswer = `on running 28 15 10 0 panel=${PANEL}\n`;
 let stateDelay = 0;    // >0 delays the ksu state callback - for the stale-callback case
+let mockDelay = 193;   // the fresh single-node delay answer - boundary sweeps retune it
+
+// The mocked diagnostics snapshot: a full answer set for the six allowlisted
+// inspect endpoints, plus a DELETE that closes exactly one connection. The
+// diagnostics fetches resolve a tick later so the serial pass is measurable.
+const connId = i => 'aaaaaaaa-aaaa-4aaa-8aaa-' + i.toString(16).padStart(12, '0');
+const conn = (i, host, chains, rule, payload, extra = {}) => ({
+  id: connId(i), chains, rule, rulePayload: payload,
+  start: new Date(Date.now() - 65000).toISOString(), upload: 1024 + i, download: 4096 * i,
+  metadata: {network: 'tcp', type: 'HTTPS', host, sniffHost: '', destinationIP: '', destinationPort: '443',
+    sourceIP: '192.168.1.5', sourcePort: String(50000 + i), ...extra}});
+let connList = [
+  conn(1, 'a.example.com', ['🚀主组', 'old*'], 'domain', 'a.example.com', {destinationIP: '1.2.3.4'}),
+  conn(2, 'b.example.net', ['🤖AI', 'AI "x" / 新'], 'ip_cidr', '1.2.3.4/32', {destinationIP: '1.2.3.4'}),
+  conn(3, 'sub.example.io', ['旧🚀主组'], 'geosite', 'cn'),   // a substring trap for the exact group filter
+];
+const noMeta = conn(4, '', [], 'rule_set', 'private');
+noMeta.metadata = null;                      // a null metadata must degrade, never crash
+connList.push(noMeta);
+for (let i = 5; i <= 24; i++)
+  connList.push(conn(i, `host${i}.example.com`, ['🚀主组', 'old*'], 'domain', `host${i}.example.com`, {destinationIP: `10.0.0.${i}`}));
+const rulesAnswer = {rules: [
+  {type: 'domain', payload: 'a.example.com', proxy: '🚀主组'},
+  {type: 'ip_cidr', payload: '1.2.3.4/32', proxy: 'direct'},
+]};
+const ruleSetsAnswer = {providers: {geoip: {name: 'geoip', type: 'http', behavior: 'ipcidr', vehicleType: 'HTTP', updatedAt: '2026-12-01T00:00:00Z', ruleCount: 100}}};
+const provsAnswer = {providers: {p1: {name: 'p1', type: 'http', vehicleType: 'HTTP', updatedAt: '2026-12-02T00:00:00Z', proxies: [{}, {}, {}, {}]}}};
+const versionAnswer = {version: '1.11.0', meta: true, premium: false};
+const configsAnswer = {mode: 'rule'};
+let connMemory = 12345678;      // 0/absent hides the memory line
+let failNextDelete = false;     // one-shot: the next single DELETE fails with 503
+let failNextRules = false;      // one-shot: the next rules read fails with 503
 
 const window = new Window({ url: 'http://127.0.0.1:1/', settings: {
   disableJavaScriptFileLoading: true, disableCSSFileLoading: true,
@@ -93,20 +127,45 @@ window.ksu = {
 };
 window.fetch = (url, init = {}) => {
   const method = (init.method || 'GET').toUpperCase();
-  requests.push([method, String(url), init.body || null]);
-  if (method === 'PUT') {
-    const tag = decodeURIComponent(String(url).split('/proxies/')[1] || '');
-    dict[tag].now = JSON.parse(init.body).name;   // the core applies the switch
-    return Promise.resolve({ok: true, status: 204, json: async () => null});
-  }
-  if (String(url).endsWith('/proxies')) return Promise.resolve({ok: true, status: 200, json: async () => ({proxies: dict})});
-  if (String(url).includes('/group/')) return Promise.resolve({ok: true, status: 200, json: async () => ({'old*': 111, '🈯斜杠/名称 🎉': 222})});
-  if (String(url).includes('/delay?')) {
-    const name = decodeURIComponent(String(url).split('/proxies/')[1].split('/delay')[0]);
-    return name === 'old*' ? Promise.resolve({ok: true, status: 200, json: async () => ({delay: 87})})
-      : Promise.resolve({ok: false, status: 503, json: async () => ({message: 'delay test failed'})});
-  }
-  return Promise.resolve({ok: false, status: 404, json: async () => ({})});
+  const urlText = String(url);
+  requests.push([method, urlText, init.body || null]);
+  const span = [method, urlText, Date.now()];
+  spans.push(span);
+  const answer = () => {
+    if (method === 'DELETE') {  // one confirmed 204 closes exactly this connection
+      if (failNextDelete) { failNextDelete = false; return {ok: false, status: 503, json: async () => ({message: '{"raw":"bridge error"}'})}; }
+      const at = connList.findIndex(c => c.id === (urlText.split('/connections/')[1] || ''));
+      if (at >= 0) connList.splice(at, 1);
+      return {ok: true, status: 204, json: async () => null};
+    }
+    if (method === 'PUT') {
+      const tag = decodeURIComponent(urlText.split('/proxies/')[1] || '');
+      dict[tag].now = JSON.parse(init.body).name;   // the core applies the switch
+      return {ok: true, status: 204, json: async () => null};
+    }
+    if (urlText.endsWith('/providers/proxies')) return {ok: true, status: 200, json: async () => provsAnswer};
+    if (urlText.endsWith('/providers/rules')) return {ok: true, status: 200, json: async () => ruleSetsAnswer};
+    if (urlText.endsWith('/connections')) return {ok: true, status: 200, json: async () => ({connections: connList, downloadTotal: 999999, uploadTotal: 111111, memory: connMemory})};
+    if (urlText.endsWith('/rules')) {
+      if (failNextRules) { failNextRules = false; return {ok: false, status: 503, json: async () => ({message: 'Unexpected token in JSON: {"raw":"bridge"}'})}; }
+      return {ok: true, status: 200, json: async () => rulesAnswer};
+    }
+    if (urlText.endsWith('/version')) return {ok: true, status: 200, json: async () => versionAnswer};
+    if (urlText.endsWith('/configs')) return {ok: true, status: 200, json: async () => configsAnswer};
+    if (urlText.endsWith('/proxies')) return {ok: true, status: 200, json: async () => ({proxies: dict})};
+    if (urlText.includes('/group/')) return {ok: true, status: 200, json: async () => ({'old*': 111, '🈯斜杠/名称 🎉': 222})};
+    if (urlText.includes('/delay?')) {
+      const name = decodeURIComponent(urlText.split('/proxies/')[1].split('/delay')[0]);
+      return name === 'old*' ? {ok: true, status: 200, json: async () => ({delay: mockDelay})}
+        : {ok: false, status: 503, json: async () => ({message: 'delay test failed'})};
+    }
+    return {ok: false, status: 404, json: async () => ({})};
+  };
+  const done = answer();
+  // Diagnostics reads take a tick, so overlapping (non-serial) requests would
+  // be visible in the span log.
+  const slow = /\/connections|\/rules$|\/providers\/|\/version$|\/configs$/.test(urlText) && method !== 'PUT';
+  return (slow ? sleep(2) : Promise.resolve()).then(() => { span.push(Date.now()); return done; });
 };
 window.WebSocket = class {  // no live core: the traffic widget fails fast, bounded
   constructor() { setTimeout(() => { this.onerror?.({}); this.onclose?.({code: 1006}); }, 5); }
@@ -123,6 +182,7 @@ window.confirm = () => true;
   const summary = tag => cardOf(tag)?.querySelector('.studio-group-summary')?.textContent;
   const holder = tag => cardOf(tag)?.querySelector('.studio-group-nodes');
   const rows = () => [...cardOf('🚀主组')?.querySelectorAll('.studio-node') || []].map(r => r.dataset.name);
+  const sgParts = tag => [...cardOf(tag).querySelectorAll('.studio-group-summary > span')];
 
   check('build injected the proxy bar into the groups panel', !!el('proxy-refresh') && !!el('proxy-status'));
   await waitFor(() => el('groups-count').textContent.includes('3 个自定义分组'), 'page booted and the policy loaded');
@@ -193,16 +253,69 @@ window.confirm = () => true;
   check('the draft stayed clean after switching', el('groups-dirty').hidden);
 
   // --- delay tests never write ---
-  const oldRow = () => cardOf('🚀主组').querySelector('.studio-node[data-name="old*"]');
-  oldRow().querySelector('.studio-node-test').click();
-  await waitFor(() => oldRow().querySelector('.studio-node-meta').textContent === '87ms', 'a single-node test shows its delay');
+  const nodeCardOf = name => [...cardOf('🚀主组').querySelectorAll('.studio-node')].find(r => r.dataset.name === name);
+  const testBtnOf = name => nodeCardOf(name)?.querySelector('.studio-node-test');
+  check('an untested node offers 测延迟 on its single control with an aria-label',
+    testBtnOf('🈯斜杠/名称 🎉').textContent === '测延迟'
+      && testBtnOf('🈯斜杠/名称 🎉').getAttribute('aria-label') === '测试延迟'
+      && testBtnOf('🈯斜杠/名称 🎉').disabled === false);
+  check('a node with history shows the colored delay that re-tests on click',
+    testBtnOf('old*').textContent === '400ms' && testBtnOf('old*').classList.contains('slow')
+      && testBtnOf('old*').getAttribute('aria-label') === '重新测试延迟');
+  check('no node card carries a separate meta readout anymore',
+    !cardOf('🚀主组').querySelector('.studio-node-meta'));
+  stateDelay = 25;                       // the state callback stays pending for a while
+  testBtnOf('old*').click();
+  await sleep(5);
+  check('the click disables the same control in place as 测试中…',
+    testBtnOf('old*').disabled === true && testBtnOf('old*').textContent === '测试中…');
+  stateDelay = 0;
+  await waitFor(() => testBtnOf('old*').textContent === '193ms', 'a single-node test shows its delay');
+  check('the fresh 193ms paints green in the fast tier',
+    testBtnOf('old*').classList.contains('fast'), testBtnOf('old*').className);
   cardOf('🚀主组').querySelector('.studio-group-test').click();
   await waitFor(() => el('proxy-status').textContent.includes('本组延迟测试完成'), 'the whole-group test reports');
   check('delay tests issued zero PUTs', puts().length === 1,
     requests.filter(r => r[0] !== 'PUT' && r[1].includes('delay')).length + ' delay calls');
-  check('nodes missing from the batch are marked failed',
-    [...cardOf('🚀主组').querySelectorAll('.studio-node')].find(r => r.dataset.name === 'AI "x" / 新')
-      .querySelector('.studio-node-meta').textContent === '延迟测试失败');
+  check('a node missing from the batch keeps a clickable 重试 on the same control',
+    testBtnOf('AI "x" / 新').textContent === '重试'
+      && testBtnOf('AI "x" / 新').classList.contains('fail')
+      && testBtnOf('AI "x" / 新').disabled === false
+      && testBtnOf('AI "x" / 新').getAttribute('aria-label') === '重试延迟测试');
+  check('the failed current delay keeps its fail color in the split summary',
+    sgParts('🚀主组').some(s => s.classList.contains('sg-delay') && s.classList.contains('fail')
+      && s.textContent === '延迟测试失败'), summary('🚀主组'));
+
+  // --- clicking the value re-tests: one GET per click, never a PUT ---
+  const delayGets = () => requests.filter(r => r[0] === 'GET' && r[1].includes('/proxies/') && r[1].includes('/delay'));
+  const beforeRetest = delayGets().length;
+  testBtnOf('old*').click();             // the colored value itself re-tests
+  await waitFor(() => testBtnOf('old*').textContent === '193ms', 'clicking the colored value re-tests the node');
+  check('the re-test was exactly one GET and still zero PUTs',
+    delayGets().length === beforeRetest + 1 && puts().length === 1,
+    delayGets().length + ' single delay GETs, ' + puts().length + ' puts');
+  testBtnOf('AI "x" / 新').click();      // 重试 after the failed batch
+  await waitFor(() => el('proxy-status').textContent.includes('延迟测试失败或超时'), 'the failed retry reports');
+  check('a failed retry stays a clickable 重试 and still never PUTs',
+    testBtnOf('AI "x" / 新').textContent === '重试' && !testBtnOf('AI "x" / 新').disabled
+      && delayGets().length === beforeRetest + 2 && puts().length === 1,
+    delayGets().length + ' delay GETs, ' + testBtnOf('AI "x" / 新').textContent);
+
+  // --- the four-tier fresh-delay coloring: every boundary on the real page ---
+  // Each sweep click re-tests in place; the current node of 🚀主组 is not
+  // old*, so the colored summary is asserted on 🤖AI whose current is old*.
+  for (const [ms, cls] of [[200, 'fast'], [201, 'mid'], [399, 'mid'], [400, 'slow'], [799, 'slow'], [800, 'high']]) {
+    mockDelay = ms;
+    testBtnOf('old*').click();
+    await waitFor(() => testBtnOf('old*').textContent === ms + 'ms', `the ${ms}ms boundary re-tests in place`);
+    check(`the ${ms}ms boundary paints ${cls} on the control and the summary`,
+      testBtnOf('old*').classList.contains(cls)
+        && sgParts('🤖AI').some(s => s.classList.contains('sg-delay') && s.textContent === ms + 'ms' && s.classList.contains(cls)),
+      testBtnOf('old*').className + ' | ' + sgParts('🤖AI').map(s => s.textContent).join('|'));
+  }
+  mockDelay = 193;                       // back to the default for the checks below
+  testBtnOf('old*').click();
+  await waitFor(() => testBtnOf('old*').textContent === '193ms', 'the boundary sweep restores the 193ms readout');
 
   // --- search and sort ---
   const search = cardOf('🚀主组').querySelector('.studio-node-search');
@@ -243,6 +356,263 @@ window.confirm = () => true;
   el('groups-tab').click();             // coming back reads fresh again
   await waitFor(() => summary('🚀主组') === '3 个节点 · 当前 AI "x" / 新 99ms', 're-entering groups re-reads the panel');
   check('the re-entry read went through fetch', reads().length === 4, reads().length + ' reads');
+
+  // --- the split summary: count, current node and the colored delay are separate spans ---
+  check('the selector summary splits count, current node and colored delay',
+    sgParts('🚀主组').some(s => s.classList.contains('sg-count') && s.textContent === '3 个节点')
+      && sgParts('🚀主组').some(s => s.classList.contains('sg-now') && s.textContent === '当前 AI "x" / 新')
+      && sgParts('🚀主组').some(s => s.classList.contains('sg-delay') && s.textContent === '99ms' && s.classList.contains('fast')),
+    sgParts('🚀主组').map(s => s.textContent).join('|'));
+  check('the URLTest summary is still split and marked read-only',
+    sgParts('🤖AI').some(s => s.classList.contains('sg-now') && s.textContent === '当前 old*')
+      && sgParts('🤖AI').some(s => s.classList.contains('sg-delay') && s.classList.contains('fast'))
+      && sgParts('🤖AI').some(s => s.classList.contains('sg-flag') && s.textContent === '只读'),
+    summary('🤖AI'));
+
+  // --- node cards: protocol chip, selection check, own delay test ---
+  const nodeRowOf = name => [...cardOf('🚀主组').querySelectorAll('.studio-node')].find(r => r.dataset.name === name);
+  cardOf('🚀主组').querySelector('.studio-group-title').click();   // open the group for its cards
+  await waitFor(() => nodeRowOf('old*') && nodeRowOf('AI "x" / 新'), 'the selector group reopens its node cards');
+  check('the current node carries the selection check next to its name',
+    nodeRowOf('AI "x" / 新').querySelector('.studio-node-check')?.textContent === '✓'
+      && nodeRowOf('AI "x" / 新').querySelector('.studio-node-check').closest('button') === null
+      && nodeRowOf('AI "x" / 新').querySelector('.studio-node-pick').textContent === 'AI "x" / 新');
+  check('a non-current node has no check',
+    !nodeRowOf('old*').querySelector('.studio-node-check'));
+  check('node cards show the protocol chip when the core reports a type',
+    nodeRowOf('old*').querySelector('.studio-node-protocol')?.textContent === 'Shadowsocks'
+      && nodeRowOf('AI "x" / 新').querySelector('.studio-node-protocol')?.textContent === 'VLESS');
+  check('a node without a type degrades to no chip', !nodeRowOf('🈯斜杠/名称 🎉').querySelector('.studio-node-protocol'));
+  check('each node card carries the single delay control with its live value',
+    nodeRowOf('old*').querySelector('.studio-node-test').textContent === '193ms'
+      && nodeRowOf('old*').querySelector('.studio-node-test').getAttribute('aria-label') === '重新测试延迟'
+      && nodeRowOf('AI "x" / 新').querySelector('.studio-node-test').textContent === '99ms'
+      && !nodeRowOf('old*').querySelector('.studio-node-meta'));
+
+  // --- runtime diagnostics: collapsed next to the proxy bar, read on demand only ---
+  const diag = el('studio-diag');
+  const connBody = () => el('diag-connections').querySelector('.studio-diag-body')?.textContent || '';
+  const connRows = () => [...el('diag-connections').querySelectorAll('.studio-diag-row')];
+  const connReads = () => spans.filter(s => s[0] === 'GET' && s[1].endsWith('/connections'));
+  check('the build injected the collapsed diagnostics panel next to the proxy bar',
+    !!diag && !diag.open && el('proxy-refresh').closest('.proxy-bar').nextElementSibling === diag);
+  check('the collapsed panel issued zero diagnostics reads',
+    !spans.some(s => /\/(connections|rules|providers\/rules|providers\/proxies|version|configs)$/.test(s[1])),
+    spans.length + ' spans so far');
+  diag.querySelector('summary').click();   // expand: the one serial pass runs on demand
+  await waitFor(() => el('diag-status').textContent.includes('诊断已更新'), 'the first open runs one diagnostics pass');
+  const first = spans.filter(s => s[0] === 'GET' && /\/(connections|rules|providers\/rules|providers\/proxies|version|configs)$/.test(s[1]));
+  check('the pass reads each diagnostics endpoint exactly once', first.length === 6, first.length + ' reads');
+  check('the pass runs in the fixed column order',
+    [/\/connections$/, /\/rules$/, /\/providers\/rules$/, /\/providers\/proxies$/, /\/version$/, /\/configs$/]
+      .every((pattern, i) => pattern.test(first[i]?.[1] || '')),
+    first.map(s => s[1].split('/').slice(-2).join('/')).join(','));
+  check('the pass is serial - no overlapping diagnostics requests', first.every((s, i) => i === 0 || s[2] >= first[i - 1][3]));
+  check('the connections column shows the snapshot totals',
+    connBody().includes('24 条连接') && connBody().includes('976.6 KB'), connBody().slice(0, 60));
+  check('the rules column lists rule hits',
+    (el('diag-rules').querySelector('.studio-diag-body')?.textContent || '').includes('domain: a.example.com → 🚀主组'));
+  check('the rule-set column lists behavior and rule count',
+    (el('diag-rulesets').querySelector('.studio-diag-body')?.textContent || '').includes('geoip · ipcidr · 100 条规则'));
+  check('the node-source column lists provider and node count',
+    (el('diag-providers').querySelector('.studio-diag-body')?.textContent || '').includes('p1 · HTTP · 4 个节点'));
+  check('the core column shows version and running mode',
+    (el('diag-core').querySelector('.studio-diag-body')?.textContent || '').includes('核心版本 1.11.0（Meta）')
+      && (el('diag-core').querySelector('.studio-diag-body')?.textContent || '').includes('运行模式 rule'));
+  check('a connection with missing fields degrades instead of breaking',
+    connBody().includes('未知目标') && connBody().includes('未知链路'));  // a null metadata and empty chains never claim 直连
+
+  // --- connections search: domain, IP, rule and chain ---
+  const diagSearch = el('diag-search');
+  diagSearch.value = 'a.example';
+  diagSearch.dispatchEvent(new window.Event('input'));
+  await waitFor(() => connRows().length === 1, 'search by domain filters the snapshot');
+  diagSearch.value = '1.2.3.4';
+  diagSearch.dispatchEvent(new window.Event('input'));
+  await waitFor(() => connRows().length === 2, 'search by IP filters the snapshot');
+  diagSearch.value = 'ip_cidr';
+  diagSearch.dispatchEvent(new window.Event('input'));
+  await waitFor(() => connRows().length === 1, 'search by rule filters the snapshot');
+  diagSearch.value = 'old*';
+  diagSearch.dispatchEvent(new window.Event('input'));
+  await waitFor(() => connRows().length === 20, 'search by chain filters the snapshot');
+  check('the chain search keeps the pagination at twenty rows',
+    el('diag-connections').querySelector('.studio-diag-more')?.textContent === '显示更多（20/21）');
+  diagSearch.value = '';
+  diagSearch.dispatchEvent(new window.Event('input'));
+  await waitFor(() => connRows().length === 20, 'clearing the search restores the snapshot');
+
+  // --- exact group filter and 20-per-page pagination ---
+  const diagGroup = el('diag-group');
+  check('the group filter lists the page groups',
+    [...diagGroup.options].some(o => o.value === '🚀主组') && [...diagGroup.options].some(o => o.value === '🤖AI'));
+  diagGroup.value = '🚀主组';
+  diagGroup.dispatchEvent(new window.Event('change'));
+  await waitFor(() => connRows().length === 20, 'the exact group filter narrows to its chains');
+  check('the group filter matches exactly, never by substring',
+    !connBody().includes('sub.example.io') && !connBody().includes('b.example.net'));
+  diagGroup.value = '🤖AI';
+  diagGroup.dispatchEvent(new window.Event('change'));
+  await waitFor(() => connRows().length === 1, 'the other group keeps only its own chain');
+  check('no pagination button is needed below twenty rows', !el('diag-connections').querySelector('.studio-diag-more'));
+  diagGroup.value = '';
+  diagGroup.dispatchEvent(new window.Event('change'));
+  await waitFor(() => connRows().length === 20, 'the full snapshot pages at twenty rows');
+  check('the more button reports the page size',
+    el('diag-connections').querySelector('.studio-diag-more')?.textContent === '显示更多（20/24）');
+  el('diag-connections').querySelector('.studio-diag-more').click();
+  await waitFor(() => connRows().length === 24, 'showing more reveals every connection');
+
+  // --- expandable detail: target, ports, traffic, duration, rule, reversed chains ---
+  connRows()[0].querySelector('.studio-diag-rowhead').click();
+  const detail = connRows()[0].querySelector('.studio-diag-detail');
+  const detailText = detail?.textContent || '';
+  check('the detail shows target, port, traffic, duration and the rule hit',
+    detailText.includes('a.example.com') && detailText.includes('443')
+      && detailText.includes('上行 / 下行') && detailText.includes('已持续') && detailText.includes('1 分')
+      && detailText.includes('domain: a.example.com'), detailText.slice(0, 120));
+  check('the detail shows the reversed chains copy',
+    detailText.includes('old* → 🚀主组') && !detailText.includes('🚀主组 → old*'));
+  check('the detail shows the connection id and a single disconnect button',
+    detailText.includes(connId(1)) && detail.querySelectorAll('.studio-diag-close').length === 1);
+
+  // --- disconnect: explicit double confirmation of one single UUID ---
+  const closeBtn = detail.querySelector('.studio-diag-close');
+  closeBtn.click();
+  check('the first click only arms the confirmation', closeBtn.textContent === '确认断开' && dels().length === 0);
+  closeBtn.click();
+  // the status line is transient (the refresh rewrites it); wait for the durable outcome
+  await waitFor(() => dels().length === 1 && connReads().length >= 2 && connBody().includes('23 条连接'),
+    'the confirmed disconnect closes the connection');
+  check('the disconnect deleted exactly one UUID',
+    dels().length === 1 && dels()[0][1] === `http://127.0.0.1:${PANEL}/connections/${connId(1)}` && connList.length === 23,
+    JSON.stringify(dels()));
+  check('the disconnect refreshes the snapshot', connReads().length >= 2 && connBody().includes('23 条连接'));
+  check('no bulk disconnect endpoint was ever called',
+    !requests.some(r => r[0] === 'DELETE' && r[1].endsWith('/connections')));
+
+  // --- a failed disconnect clears the armed state: one stray click never deletes ---
+  // Wait for the refresh pass after the first disconnect to fully settle
+  // (its final status is 诊断已更新), so no click below can land on a busy
+  // panel and be silently ignored by the busy guard.
+  await waitFor(() => el('diag-status').textContent.includes('诊断已更新'), 'the first disconnect refresh finishes');
+  const delsBeforeFail = dels().length;      // 1 so far
+  failNextDelete = true;
+  connRows().find(row => row.textContent.includes('sub.example.io')).querySelector('.studio-diag-rowhead').click();
+  const failBtn = connRows().find(row => row.textContent.includes('sub.example.io')).querySelector('.studio-diag-close');
+  failBtn.click();                           // arm
+  check('the failure path still needs two clicks', failBtn.textContent === '确认断开' && dels().length === delsBeforeFail);
+  failBtn.click();                           // confirm -> the DELETE fails with 503
+  await waitFor(() => el('diag-status').textContent.includes('断开失败'), 'a failed disconnect shows the fixed error');
+  check('the failed delete still shows only the fixed Chinese error, never raw text',
+    el('diag-status').textContent === '断开失败，请重试。' && !el('diag-status').textContent.includes('HTTP')
+      && !el('diag-status').textContent.includes('{'), el('diag-status').textContent);
+  check('the failed connection stays in the snapshot', connBody().includes('sub.example.io'));
+  failBtn.click();                           // after the failure: one click only re-arms
+  check('after a failed disconnect one click never deletes again',
+    dels().length === delsBeforeFail + 1 && failBtn.textContent === '确认断开',
+    dels().length + ' deletes, ' + failBtn.textContent);
+  failNextDelete = false;
+  failBtn.click();                           // the second click after the failure closes it
+  await waitFor(() => dels().length === delsBeforeFail + 2 && !connBody().includes('sub.example.io'),
+    'the re-armed confirmed disconnect closes the connection');
+  const liveConns = connList.length;         // 22: everything below counts from here
+
+  // --- no background polling ---
+  // First wait until the disconnect refresh pass has fully finished (its
+  // status line settles on 诊断已更新), so the next refresh click can never
+  // land while a pass is still busy and get ignored by the busy guard.
+  await waitFor(() => el('diag-status').textContent.includes('诊断已更新'), 'the disconnect refresh finishes');
+  const pollBaseline = connReads().length;
+  await sleep(150);
+  check('nothing polls in the background', connReads().length === pollBaseline, connReads().length + ' reads');
+
+  // --- a failed inspect column degrades to the fixed error, never raw JSON ---
+  const readsBeforeFailRules = connReads().length;
+  failNextRules = true;
+  el('diag-refresh').click();
+  check('the controls lock while the failing pass runs',
+    el('diag-search').disabled === true && el('diag-group').disabled === true);
+  await waitFor(() => !el('diag-search').disabled && !el('diag-group').disabled, 'the failing pass finishes');
+  check('the manual refresh re-ran the pass', connReads().length === readsBeforeFailRules + 1,
+    connReads().length + ' reads, status: ' + el('diag-status').textContent);
+  const rulesText = el('diag-rules').querySelector('.studio-diag-body').textContent;
+  check('a failed rules read shows the fixed Chinese error only',
+    rulesText.includes('读取失败，请点击刷新重试。') && !rulesText.includes('HTTP')
+      && !rulesText.includes('Unexpected') && !rulesText.includes('{'), rulesText.slice(0, 60));
+  check('the other sections still render after a failed column',
+    connBody().includes(liveConns + ' 条连接') && (el('diag-core').querySelector('.studio-diag-body')?.textContent || '').includes('运行模式 rule'));
+  check('the filter controls stay enabled between passes',
+    !el('diag-search').disabled && !el('diag-group').disabled);
+
+  // --- busy passes disable the filter controls; zero memory hides the line ---
+  connMemory = 0;
+  const readsBeforeMemory = connReads().length;
+  el('diag-refresh').click();
+  check('the search and group controls lock while a pass runs',
+    el('diag-search').disabled === true && el('diag-group').disabled === true);
+  await waitFor(() => !el('diag-search').disabled && !el('diag-group').disabled, 'the refresh pass completes');
+  check('the refresh pass re-read the snapshot', connReads().length === readsBeforeMemory + 1);
+  check('a zero or missing memory hides the memory line',
+    !connBody().includes('内存') && connBody().includes(liveConns + ' 条连接'), connBody().slice(0, 50));
+  check('the filter controls unlock after the pass',
+    !el('diag-search').disabled && !el('diag-group').disabled);
+
+  // --- collapsing mid-pass: the pending pass never blocks the next open ---
+  const readsBeforeMidCollapse = connReads().length;
+  el('diag-refresh').click();                 // a new pass starts
+  diag.querySelector('summary').click();      // collapse mid-flight: gen++ invalidates it
+  diag.querySelector('summary').click();      // reopen at once: busy still blocks a new read
+  await waitFor(() => !el('diag-search').disabled && el('diag-status').textContent.includes('诊断已更新'),
+    'the invalidated pass recovers and reloads');
+  check('the reopened panel ran exactly one recovery pass',
+    connReads().length === readsBeforeMidCollapse + 1, connReads().length + ' reads');
+  check('the recovery pass reports completion',
+    el('diag-status').textContent.includes('诊断已更新'), el('diag-status').textContent);
+  check('the recovery pass restored the snapshot and unlocked the controls',
+    connBody().includes(liveConns + ' 条连接') && !el('diag-search').disabled && !el('diag-group').disabled);
+
+  // --- collapsing clears the snapshot; re-expanding reads a fresh pass ---
+  const readsBeforeCollapse = connReads().length;
+  diag.querySelector('summary').click();   // collapse
+  await waitFor(() => connBody() === '' || !connBody().includes('a.example.com'), 'collapsing clears the snapshot');
+  check('collapse clears the status line and every section',
+    el('diag-status').textContent === ''
+      && ![...document.querySelectorAll('.studio-diag-body')].some(b => b.textContent.includes('a.example.com')),
+    connBody().slice(0, 40));
+  diag.querySelector('summary').click();   // expand again
+  await waitFor(() => el('diag-status').textContent.includes('诊断已更新'), 're-expanding reads a fresh pass');
+  check('the fresh pass re-read every endpoint', connReads().length === readsBeforeCollapse + 1);
+
+  // --- a stale confirmed disconnect never deletes after leaving the page ---
+  const delsBeforeStale = dels().length;
+  const staleRow = connRows().find(row => row.textContent.includes('b.example.net'));
+  staleRow.querySelector('.studio-diag-rowhead').click();
+  const staleClose = connRows().find(row => row.textContent.includes('b.example.net')).querySelector('.studio-diag-close');
+  staleClose.click();
+  stateDelay = 25;                      // the state callback is still pending now
+  staleClose.click();
+  await sleep(5);
+  el('apps-tab').click();               // leave groups: gen++ invalidates the disconnect
+  await sleep(80);
+  check('the stale disconnect never deletes', dels().length === delsBeforeStale && connList.length === liveConns,
+    dels().length + ' deletes, ' + connList.length + ' connections');
+  check('leaving the page cleared the snapshot from the DOM', !connBody().includes('a.example.com'));
+  stateDelay = 0;
+  el('groups-tab').click();             // coming back reloads the open panel
+  await waitFor(() => el('diag-status').textContent.includes('诊断已更新'), 'returning to groups reloads the panel');
+  check('the reload restored the snapshot', connBody().includes(liveConns + ' 条连接'));
+
+  // --- a dirty groups draft invalidates the panel too ---
+  const g1card = cardOf('🚀主组');
+  g1card.querySelector('.studio-group-toggle').click();
+  [...g1card.querySelectorAll('.studio-group-body .actions button')].find(b => b.textContent === '编辑配置').click();
+  const include = document.getElementById('include');
+  include.value = '东京\n备用';
+  document.getElementById('accept').click();
+  await waitFor(() => !el('groups-dirty').hidden, 'the groups draft is dirty');
+  await waitFor(() => !connBody().includes('a.example.com'), 'a dirty draft clears the diagnostics panel');
+  check('the dirty state cleared the status line', el('diag-status').textContent === '');
 
   await Promise.race([window.happyDOM.close().catch(() => {}), sleep(3000)]);
   console.log(`${pass} passed, ${fail} failed`);

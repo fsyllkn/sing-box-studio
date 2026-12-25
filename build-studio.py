@@ -118,12 +118,13 @@ if [ "$TEST_MODE" = native ]; then''')
     if p.name == 'subscriptions.js':
         text = 'window.studioSelectors = true;\n' + text
     if p.name == 'studio.js':
-        # Runtime proxy API layer + node picker ride at the top of studio.js:
-        # index.html keeps its single script tag, and the presence of
-        # window.createStudioProxies is what switches renderGroups to the
-        # compact runtime cards.
+        # Runtime proxy API layer, node picker and diagnostics panel ride at
+        # the top of studio.js: index.html keeps its single script tag, and
+        # the presence of window.createStudioProxies is what switches
+        # renderGroups to the compact runtime cards.
         text = (Path('studio-proxies.js').read_text() + '\n' +
-                Path('studio-group-picker.js').read_text() + '\n' + text)
+                Path('studio-group-picker.js').read_text() + '\n' +
+                Path('studio-diagnostics.js').read_text() + '\n' + text)
     if p.name == 'build-yq.sh':
         check = '"$SCRIPT_DIR/validate-yq.sh" "$candidate" "$YQ" || exit 1'
         if text.count(check) != 1: raise ValueError('unexpected config validation step')
@@ -221,10 +222,11 @@ fi''')
         # so the build only injects the built-in help - no preview relocation.
         text = text.replace('内置出站 · 只读','内置策略组').replace('<div id="builtins"></div>', '<details class="groups-help"><summary>内置筛选说明</summary><p>内置筛选独立于自定义策略开关。恢复默认沿用模板及原有来源绑定。保存分组并重启核心后生效。</p></details><div id="builtins"></div>')
         # Runtime node picker chrome: the refresh button and status line sit
-        # at the top of the groups panel; the long notices fold into help.
+        # at the top of the groups panel; the collapsed runtime diagnostics
+        # follow right after the bar; the long notices fold into help.
         anchor = '      <p class="notice">启动时优先沿用有效选择，否则选取首个匹配节点。无匹配时核心按 Compatible 兼容直连，流量不经代理，可能直接访问当前网络同地址设备，请检查来源与筛选条件。</p>'
         if text.count(anchor) != 1: raise ValueError('unexpected groups panel notice')
-        text = text.replace(anchor, '      <div class="proxy-bar"><button id="proxy-refresh" type="button">刷新运行节点</button><p id="proxy-status" role="status"></p></div>\n      <details class="groups-help"><summary>分组与节点说明</summary>\n' + anchor + '\n      </details>')
+        text = text.replace(anchor, '      <div class="proxy-bar"><button id="proxy-refresh" type="button">刷新运行节点</button><p id="proxy-status" role="status"></p></div>\n' + Path('studio-diag.html').read_text().rstrip() + '\n      <details class="groups-help"><summary>分组与节点说明</summary>\n' + anchor + '\n      </details>')
     if p.parent.name == 'webroot':
         for original, revised in studio_copy.get(p.name, {}).items():
             if original not in text:

@@ -1,0 +1,17 @@
+<details class="groups-help studio-diag" id="studio-diag">
+        <summary>运行诊断 · 连接 / 规则 / 规则集 / 节点来源 / 核心</summary>
+        <p class="studio-diag-note">展开后读取一次运行数据，不后台轮询；连接为快照，点击刷新更新。折叠、离开本页或核心忙时即清空。断开仅支持单条连接，需点击两次确认。</p>
+        <div class="studio-diag-tools">
+          <button id="diag-refresh" type="button">刷新诊断</button>
+          <input id="diag-search" type="search" placeholder="搜索域名 / IP / 规则 / 链路" />
+          <select id="diag-group" aria-label="按分组精确筛选"></select>
+        </div>
+        <div class="studio-diag-cols">
+          <section class="studio-diag-col" id="diag-connections"><h3>连接</h3><div class="studio-diag-body"></div></section>
+          <section class="studio-diag-col" id="diag-rules"><h3>规则</h3><div class="studio-diag-body"></div></section>
+          <section class="studio-diag-col" id="diag-rulesets"><h3>规则集</h3><div class="studio-diag-body"></div></section>
+          <section class="studio-diag-col" id="diag-providers"><h3>节点来源</h3><div class="studio-diag-body"></div></section>
+          <section class="studio-diag-col" id="diag-core"><h3>核心</h3><div class="studio-diag-body"></div></section>
+        </div>
+        <p id="diag-status" role="status"></p>
+      </details>

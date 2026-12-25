@@ -3,12 +3,22 @@
   --bg: #edf3f1; --paper: #fff; --well: #f3f7f6; --ink: #162e2a; --sub: #546d68;
   --line: #dbe6e2; --accent: #006b57; --on: #fff; --tint: #e1f5ed; --track: #a4b5b0;
   --danger: #ac3434; --warn: #be5700; --pad: clamp(12px, 4vw, 22px);
+  /* Four-tier fresh-delay colors, shared by the summary and node buttons.
+     Zashboard's panel colors, darkened for readability on the light theme:
+     green approximates oklch(66% .1 160), yellow #ffc504, and
+     red #f4606c stay hue-true, just deeper; slow is #f5a742 sampled
+     from the bold text at the bottom of the user's color.png. */
+  --delay-fast: #1e7a55; --delay-mid: #8a6d00; --delay-slow: #f5a742; --delay-high: #c73a44;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0d1717; --paper: #162423; --well: #1e302e; --ink: #edf7f3; --sub: #a4bbb6;
     --line: #2d413e; --accent: #72e2bd; --on: #072f25; --tint: #153e35; --track: #627873;
     --danger: #ffaaa5; --warn: #ffc080;
+    /* WebView-safe hex of the panel's original three colors, plus the slow
+       tier #f5a742 sampled from the bold text at the bottom of the
+       user's color.png. */
+    --delay-fast: #55a57d; --delay-mid: #ffc504; --delay-slow: #f5a742; --delay-high: #f4606c;
   }
 }
 * { box-sizing: border-box; }
@@ -290,7 +300,23 @@ dialog::backdrop { background: #041c1ba3; }
 }
 .studio-group-title:active { background: var(--tint); }
 .studio-group-name { max-width: 100%; overflow-wrap: anywhere; }
-.studio-group-summary { margin: 0; font-size: 12px; font-weight: 500; color: var(--sub); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The summary is a flex row of spans: the count and the colored delay never
+   shrink, only the current-node span truncates - on a narrow screen the
+   delay stays visible instead of being ellipsized away. */
+.studio-group-summary {
+  display: flex; align-items: baseline; gap: 0;
+  margin: 0; font-size: 12px; font-weight: 500; color: var(--sub);
+  max-width: 100%; white-space: nowrap;
+}
+.studio-group-summary > span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.studio-group-summary .sg-count, .studio-group-summary .sg-delay, .studio-group-summary .sg-flag { flex: none; }
+.studio-group-summary .sg-now { flex: 0 1 auto; }
+.studio-group-summary .sg-delay { font-weight: 650; }
+.studio-group-summary .sg-delay.fast { color: var(--delay-fast); }
+.studio-group-summary .sg-delay.mid { color: var(--delay-mid); }
+.studio-group-summary .sg-delay.slow { color: var(--delay-slow); }
+.studio-group-summary .sg-delay.high { color: var(--delay-high); }
+.studio-group-summary .sg-delay.fail { color: var(--warn); }
 .studio-group-readonly .studio-group-summary { font-size: 11px; }
 .studio-group-toggle { flex: none; font-size: 13px; padding-inline: 10px; }
 .studio-group-body { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 8px; }
@@ -314,20 +340,68 @@ dialog::backdrop { background: #041c1ba3; }
 .studio-node-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 6px; margin-top: 8px; }
 .studio-node { display: grid; gap: 4px; min-width: 0; padding: 7px 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 11px; }
 .studio-node.current { border-color: var(--accent); background: var(--tint); }
+/* Node card head: the check mark stays out of the pick button so the button
+   label is always the plain node name; the protocol chip rides in the foot. */
+.studio-node-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.studio-node-head .studio-node-pick { flex: 1; min-width: 0; }
+.studio-node-check { flex: none; color: var(--accent); font-size: 13px; font-weight: 800; }
 .studio-node-pick { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 13px; font-weight: 600; color: var(--ink); padding: 0; }
 .studio-node.current .studio-node-pick { color: var(--accent); }
-.studio-node-foot { display: flex; align-items: center; gap: 6px; }
-.studio-node-meta { margin: 0; font-size: 11px; color: var(--sub); }
-.studio-node-meta.fast { color: var(--accent); }
-.studio-node-meta.mid { color: var(--warn); }
-.studio-node-meta.slow { color: var(--danger); }
-.studio-node-meta.fail { color: var(--warn); }
-.studio-node-test { flex: none; margin-left: auto; min-height: 32px; min-width: 48px; padding-inline: 8px; font-size: 12px; }
+.studio-node-foot { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* Foot layout with one control: the protocol chip may ellipsize, but the
+   delay value ("5000ms") never overflows even the 128px phone cards. */
+.studio-node-protocol {
+  flex: 0 1 auto; margin: 0; min-width: 0; max-width: 60%; padding: 0 6px;
+  border: 1px solid var(--line); border-radius: 999px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10px; color: var(--sub);
+}
+/* The single right-side control doubles as the readout: the offer, the
+   colored fresh delay (<=200 / <400 / <800 / >=800) or a clickable 重试. */
+.studio-node-test { flex: none; margin-left: auto; min-height: 32px; min-width: 48px; padding-inline: 8px; font-size: 12px; white-space: nowrap; }
+.studio-node-test.fast { color: var(--delay-fast); }
+.studio-node-test.mid { color: var(--delay-mid); }
+.studio-node-test.slow { color: var(--delay-slow); }
+.studio-node-test.high { color: var(--delay-high); }
+.studio-node-test.fail { color: var(--warn); }
 .studio-node-more { margin-top: 6px; }
 .studio-node-morebtn { min-height: 34px; font-size: 13px; }
 .studio-node-note { display: block; }
 .studio-group-busy :is(.studio-node-pick, .studio-node-test, .studio-node-sort, .studio-group-test) { pointer-events: none; opacity: .48; }
 #proxy-status { min-height: 1.4em; color: var(--sub); font-size: 13px; }
+
+/* Studio runtime diagnostics: a collapsed panel right under the proxy bar.
+   Nothing loads until it is expanded; the five columns reflow on phones and
+   every connection row keeps an expandable detail with its own disconnect. */
+.studio-diag { margin: 8px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.studio-diag > summary { padding: 8px 10px; font-size: 14px; font-weight: 650; color: var(--ink); }
+.studio-diag[open] > summary { border-bottom: 1px solid var(--line); border-radius: 12px 12px 0 0; }
+.studio-diag > .studio-diag-note { margin: 8px 10px 0; }
+.studio-diag > .studio-diag-tools, .studio-diag > .studio-diag-cols { margin: 8px 10px; }
+.studio-diag > #diag-status { margin: 0 10px 8px; }
+.studio-diag-note { display: block; margin: 0; color: var(--sub); font-size: 12px; }
+.studio-diag-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.studio-diag-tools button { flex: none; min-height: 34px; font-size: 13px; }
+.studio-diag-tools input { flex: 1; min-width: 150px; min-height: 34px; padding: 4px 9px; font-size: 13px; }
+.studio-diag-tools select { flex: none; max-width: 46%; min-height: 34px; min-width: 0; padding-inline: 6px; font-size: 13px; }
+.studio-diag-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.studio-diag-col { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 12px; padding: 8px; background: var(--paper); }
+.studio-diag-col h3 { margin: 0 0 6px; font-size: 13px; color: var(--ink); }
+.studio-diag-body > small { display: block; margin: 3px 0; font-size: 12px; color: var(--sub); overflow-wrap: anywhere; }
+.studio-diag-err { color: var(--warn) !important; }
+.studio-diag-row { border: 1px solid var(--line); border-radius: 10px; margin: 6px 0; overflow: hidden; }
+.studio-diag-rowhead { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 4px 8px; font-size: 13px; font-weight: 600; text-align: left; }
+.studio-diag-host { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.studio-diag-chain { flex: none; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; color: var(--sub); }
+.studio-diag-traffic { flex: none; font-size: 11px; font-weight: 500; color: var(--sub); }
+.studio-diag-detail { margin: 0; padding: 6px 8px; border-top: 1px dashed var(--line); font-size: 12px; }
+.studio-diag-detail div { display: flex; align-items: baseline; gap: 8px; padding: 1px 0; }
+.studio-diag-detail dt { flex: none; color: var(--sub); }
+.studio-diag-detail dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+.studio-diag-close { margin: 6px 0 2px; min-height: 32px; padding-inline: 10px; font-size: 12px; }
+.studio-diag-more { margin: 6px 0; min-height: 34px; font-size: 13px; }
+.studio-diag-busy :is(.studio-diag-rowhead, .studio-diag-close, .studio-diag-more, #diag-refresh) { pointer-events: none; opacity: .48; }
+#diag-status { min-height: 1.4em; margin: 0 10px 8px; color: var(--sub); font-size: 13px; }
 
 /* Groups-page picker chrome: the refresh button and status line above the
    cards, long explanations folded into collapsible help. */
@@ -340,4 +414,8 @@ dialog::backdrop { background: #041c1ba3; }
 @media (max-width: 360px) {
   .studio-node-list { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
   .studio-node-search { min-width: 96px; }
+  .studio-group-summary .sg-delay { font-weight: 750; }
+  .studio-diag-cols { grid-template-columns: 1fr; }
+  .studio-diag-tools input { min-width: 130px; }
+  .studio-diag-tools select { max-width: 100%; }
 }

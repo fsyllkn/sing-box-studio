@@ -5,6 +5,30 @@ exec 8>>"$R/watcher.guard"
 /system/bin/flock -n 0 <&8 || exit 0
 mkdir -p "$R/watcher.lock" || exit 1
 rm -f "$R/stop.$$"
+# The manager app's death reaps every process left in its per-app cgroup;
+# setsid alone cannot escape that. Before anything is published or started,
+# take a fixed supervisor group that is a sibling of the core group and
+# confirm the move through /proc. awk children inherit it, while the core
+# keeps joining the original group at launch. Failing closed here is safer
+# than running a supervisor that the manager can still kill.
+SUP="$CG-supervisor"
+if ! mkdir -p "$SUP" 2>/dev/null ||
+   ! echo "$$" > "$SUP/cgroup.procs" 2>/dev/null ||
+   [ "$(grep '^0::' /proc/$$/cgroup 2>/dev/null)" != "0::/${CG##*/}-supervisor" ]; then
+    echo "$(date '+%F %T') supervisor_cgroup_failed" >&2
+    echo "Cannot join supervisor cgroup $SUP" >> "$R/error.log" || :
+    # Answer the live pending request now so action.sh does not wait out its
+    # deadline. The request files themselves are left for their owner; a newer
+    # request is never deleted or consumed here.
+    if [ -s "$R/restart" ]; then
+        read -r req owner limit < "$R/restart" || req=
+        case "$req:$owner:$limit" in
+            *[!0-9:-]*|::*|*:) ;;
+            *) [ -e "$R/pending.$req" ] && alive "$owner" && publish "$R/result.$req" "error 0 0 0 0" || : ;;
+        esac
+    fi
+    exit 1
+fi
 publish "$R/watcher.version" scripts-v5
 publish "$R/watcher.lock/pid" "$$" || exit 1
 pid= reader= job= id= work= last= listed= crashes=0

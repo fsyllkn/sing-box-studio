@@ -27,9 +27,18 @@ class GroupPage(unittest.TestCase):
         # The wiring must come from the build, not a source re-concat.
         self.assertIn('window.createStudioProxies = function', studio)
         self.assertIn('window.createStudioGroupPicker = function', studio)
+        self.assertIn('window.createStudioDiagnostics = function', studio)
         self.assertIn('groupTick', whitelist)
+        self.assertIn('createStudioDiagnostics', whitelist)
         self.assertIn('proxy-refresh', index)
         self.assertIn('proxy-status', index)
+        # The collapsed runtime diagnostics panel sits next to the proxy bar.
+        self.assertIn('studio-diag', index)
+        self.assertIn('diag-refresh', index)
+        self.assertIn('diag-search', index)
+        self.assertIn('diag-group', index)
+        self.assertIn('diag-connections', index)
+        self.assertLess(index.index('proxy-bar'), index.index('studio-diag') if 'studio-diag' in index else -1)
         result = subprocess.run(['bun', str(ROOT / 'tests/studio_group_page.js'), str(webroot)],
                                 cwd=ROOT, capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

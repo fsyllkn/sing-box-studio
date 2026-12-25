@@ -27,7 +27,7 @@ case "$1" in
               }
               src=="watcher" {
                 if (NF==3 && $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && $2 ~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ &&
-                    $3 ~ /^(try_(user|fallback|default)|build_failed_(user|fallback|default)|nodes_(user|default|setup)|building|starting|preparing|running|running_default_providers|fallback|default|setup|error|exited|stopped|readiness_timeout|cgroup_error|invalid_primary|blocked|launch_failed|repair_failed)$/) print $1,$2,$3
+                    $3 ~ /^(try_(user|fallback|default)|build_failed_(user|fallback|default)|nodes_(user|default|setup)|building|starting|preparing|running|running_default_providers|fallback|default|setup|error|exited|stopped|readiness_timeout|cgroup_error|supervisor_cgroup_failed|invalid_primary|blocked|launch_failed|repair_failed)$/) print $1,$2,$3
                 next
               }
               src=="core" {
