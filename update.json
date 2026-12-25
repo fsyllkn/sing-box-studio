@@ -1,6 +1,6 @@
 {
-  "version": "0.11.16",
-  "versionCode": 1119,
-  "zipUrl": "https://github.com/fsyllkn/sing-box-studio/releases/download/v0.11.16/SH-Singbox-Studio-0.11.16-arm64-KSU.zip",
-  "changelog": "https://raw.githubusercontent.com/fsyllkn/sing-box-studio/v0.11.16/CHANGELOG.md"
+  "version": "0.11.17",
+  "versionCode": 1120,
+  "zipUrl": "https://github.com/fsyllkn/sing-box-studio/releases/download/v0.11.17/SH-Singbox-Studio-0.11.17-arm64-KSU.zip",
+  "changelog": "https://raw.githubusercontent.com/fsyllkn/sing-box-studio/v0.11.17/CHANGELOG.md"
 }
