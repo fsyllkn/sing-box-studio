@@ -1,6 +1,6 @@
 # Sing Box Studio（fsyllkn 公开仓库）
 
-本仓库是 **SH Sing-box Studio（当前版本 0.11.16，versionCode 1119，代号"流光"）** 的公开源码与构建输入仓库：模板 JSON、sing-box/yq 二进制、Zashboard 面板与 Geo 规则集全部随仓库分发，**clone 后即可独立构建发布包**。仓库不包含任何用户数据、节点、订阅或私人配置；源码快照源自原私有仓库 develop/0.8 分支提交 `7750976`（0.11.15 / versionCode 1118），0.11.16 是公开仓库的首发版本，见 [CHANGELOG.md](CHANGELOG.md)。
+本仓库是 **SH Sing-box Studio（当前版本 0.11.17，versionCode 1120，代号"流光"）** 的公开源码与构建输入仓库：模板 JSON、sing-box/yq 二进制、Zashboard 面板与 Geo 规则集全部随仓库分发，**clone 后即可独立构建发布包**。仓库不包含任何用户数据、节点、订阅或私人配置；源码快照源自原私有仓库 develop/0.8 分支提交 `7750976`（0.11.15 / versionCode 1118），0.11.16 是公开仓库的首发版本，见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 功能简介
 
@@ -26,7 +26,7 @@ cd sing-box-studio
 python3 -B build-studio.py          # -B 避免生成 __pycache__
 ```
 
-- 输出：`SH-Singbox-Studio-0.11.16-arm64-KSU.zip` 与配套 `.sha256`（默认写到仓库上一级目录）。
+- 输出：`SH-Singbox-Studio-0.11.17-arm64-KSU.zip` 与配套 `.sha256`（默认写到仓库上一级目录）。
 - 可用 `STUDIO_OUT_DIR=/path/to/dir python3 -B build-studio.py` 指定输出目录（目录需已存在，构建拒绝覆盖已有发布文件）。
 - 44 个二进制/面板/Geo 资产全部按 `studio-assets.json` 逐文件 SHA-256 校验，不匹配即中止。
 - 也可在 GitHub 页面 **Actions → build → Run workflow** 手动触发构建（仅 `workflow_dispatch`，只读权限，无 secrets），产物以 artifact 形式上传（ZIP + sha256）。
@@ -36,7 +36,7 @@ python3 -B build-studio.py          # -B 避免生成 __pycache__
 - 模块 `module.prop` 的 `updateJson` 指向仓库根目录 `update.json`（raw 地址），其中 `zipUrl` 指向 GitHub Release 的发布 ZIP，KernelSU Manager 据此检测更新；`update.json` 由发布 workflow 自动回写，手动发布前请勿修改。
 - 发布前操作（先提交到 `main`）：在 [CHANGELOG.md](CHANGELOG.md) 写入本版本说明，bump `studio-version.json`（`version` 与 `versionCode` 相对已发布基线**只允许递增**，重跑相同版本无副作用）。
 - 发布由 `.github/workflows/release.yml` 执行（`concurrency` 串行、`contents: write`，仅依赖 python3 标准库、gh 与 git），两种触发方式：
-  1. **tag 触发（常规）**：推送精确的 `v<版本>` tag（如 `v0.11.16`）。workflow 校验 tag 必须等于 `v` + `studio-version.json` 的 `version`，且 tag 指向的提交已在 `main` 历史中，否则中止；
+  1. **tag 触发（常规）**：推送精确的 `v<版本>` tag（如 `v0.11.17`）。workflow 校验 tag 必须等于 `v` + `studio-version.json` 的 `version`，且 tag 指向的提交已在 `main` 历史中，否则中止；
   2. **手动触发（仅补发/重跑）**：只能从 `main` 分支 `workflow_dispatch`，输入**已存在**且与当前版本一致、并指向当前 `main` HEAD 的 tag 作为明确确认；workflow 用 `git ls-remote` 校验 tag 存在且 SHA 一致，**不会创建 tag**。
 - workflow 流程：版本/tag/递增校验（相同内容的重跑允许无操作，**永不覆盖任何正式附件**）→ 在独立输出目录（`STUDIO_OUT_DIR`）构建 ZIP → 校验 `.sha256`、ZIP 完整性与 `module.prop`（id / 版本 / 版本码 / 唯一真实 raw updateJson，禁止 example.com）→ `gh release create --verify-tag --notes-file CHANGELOG.md` 上传 ZIP 与 `.sha256`（不用 `--clobber`）→ 下载回读校验两个附件一致 → 基于最新 `main` fast-forward 回写 `update.json`（`version` / `versionCode` / `zipUrl` / `changelog` 指向该 tag 的 raw `CHANGELOG.md`，无强推）。
 - 已存在的 Release 仅当两个附件（ZIP 与 `.sha256`）与本地构建完全一致时才允许重跑，否则中止；校验逻辑在 `tools/release.py`，离线单测见 `tests/test_release.py`。
@@ -81,6 +81,7 @@ tools/release.py                 # 发布 workflow 的版本/tag/附件校验 he
 
 ## 来源
 
-- 当前发布版本：Studio 0.11.16 / versionCode 1119（公开仓库首发，见 [CHANGELOG.md](CHANGELOG.md)）。
+- 当前发布版本：Studio 0.11.17 / versionCode 1120（见 [CHANGELOG.md](CHANGELOG.md)）。
+- 公开仓库首发版本：Studio 0.11.16 / versionCode 1119。
 - 功能快照版本：Studio 0.11.15 / versionCode 1118。
 - 源自原仓库 develop/0.8 分支提交 `7750976`（"Release Studio 0.11.15 with native group selection, rule-set updates and revised navigation"）。
