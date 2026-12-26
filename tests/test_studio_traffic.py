@@ -1,6 +1,6 @@
 """Studio traffic probe: aggregate-only totals against a loopback Clash API,
 with real transfer through a local mixed proxy, plus release packaging checks."""
-import base64, http.server, json, os, socket, struct, subprocess, tempfile, threading, time, unittest, zipfile
+import base64, http.server, json, os, re, socket, struct, subprocess, tempfile, threading, time, unittest, zipfile
 from pathlib import Path
 from studio_archive import ARCHIVE, RELEASE
 
@@ -294,6 +294,20 @@ class Packaging(unittest.TestCase):
                            'id="traffic-up-line"', 'id="fallback-hint"']:
                 self.assertIn(needle, html)
             self.assertNotIn('id="memory-chart"', html)
+            # Built overview DOM order: core service -> runtime status (the
+            # fallback hint right under #runtime) -> live rate -> AI egress
+            # link -> shared networking. Real element order, not CSS ordering.
+            keys = ['service-enabled', 'service-restart', 'runtime', 'fallback-hint',
+                    'traffic-chart', 'link-sync', 'shared-enabled']
+            order = [html.index(f'id="{k}"') for k in keys]
+            self.assertEqual(order, sorted(order), f'overview widgets out of order: {keys}')
+            # Every control id is unique and the sections carry their dividers.
+            ids = [i for i in re.findall(r'\bid="([^"]+)"', html)]
+            self.assertEqual(len(ids), len(set(ids)), 'duplicate ids in webroot index')
+            self.assertIn('class="ovs"', html)
+            css = z.read('webroot/style.css').decode()
+            for needle in ['.ovs + .ovs', '.ovs .toolbar { flex-wrap: wrap', '#traffic-down-line { stroke: var(--chart-down); }']:
+                self.assertIn(needle, css)
             control = z.read('scripts/service-control.sh').decode()
             self.assertIn("printf ' secret=1'", control)
             self.assertIn('secret // ""', control)

@@ -187,7 +187,7 @@ request=$work/request.json
 decode "$3" > "$work/raw.json"
 "$YQ" -p=json -o=json '.' "$work/raw.json" > "$request"
 REV=$revision "$YQ" ea -p=json -e '([.] | length == 1) and kind == "map" and (keys | length == (unique | length)) and .revision == strenv(REV)' "$request" >/dev/null 2>&1 || die '配置有变，请重新读取订阅。'
-get() { "$YQ" -p=json -r "$1" "$request" 2>/dev/null; }
+get() { "$YQ" -p=json -r -o=y "$1" "$request" 2>/dev/null; }
 next=$work/next.json
 if [ "$op" = restore-builtin ]; then
     [ "$2" = custom ] && [ -d "$BASE/builtin" ] && [ ! -L "$BASE/builtin" ] || exit 2
@@ -265,18 +265,46 @@ if [ "$op" = update ]; then
         web_sources "$cfg" "$primary" "$YQ" || exit 1
     fi
     runtime=$R/config.json
+    # Fixed diagnostic codes for the log page; never URLs, secrets or raw stderr.
+    # Refuse symlinks and non-regular files before appending; logging is best-effort.
+    log_error() {
+        if [ ! -L "$R/error.log" ] && { [ ! -e "$R/error.log" ] || [ -f "$R/error.log" ]; }; then
+            printf 'provider update failed: %s\n' "$1" >> "$R/error.log" 2>/dev/null || :
+        fi
+    }
     # Match all of tag, URL and resolved cache path, even in mixed fallback mode.
-    tag=$(TAG=$(get '.tag') RUNTIME=$runtime "$YQ" -p=json -r -e '
+    tag=$(TAG=$(get '.tag') RUNTIME=$runtime "$YQ" -p=json -r -e -o=y '
       [ .[] | select(.type == "remote" and .enabled != false and ([.tag, strenv(TAG)] | unique | length == 1)) ] |
       select(length == 1) | .[0] as $p |
       load(strenv(RUNTIME)).providers[] | select(.type == "remote" and ([.tag, $p.tag] | unique | length == 1) and ([.url, $p.url] | unique | length == 1) and .path == $p.path) |
-      .tag | select(. != "." and . != ".." and (test("[/\x00-\x1f\x7f]") | not)) | @uri | sub("[+]","%20")' "$primary" 2>/dev/null) || die '该订阅未加载，请核对模板并在总览重启核心。'
-    controller=$("$YQ" -p=json -r '.experimental.clash_api.external_controller' "$runtime")
-    case "${controller%:*}" in 127.0.0.1|0.0.0.0|localhost|'') host=127.0.0.1 ;; '[::]'|'[::1]') host='[::1]' ;; *) die '控制器未在本机监听。' ;; esac
-    port=${controller##*:}; case "$port" in ''|*[!0-9]*) exit 1 ;; esac
-    "$YQ" -p=json -r -e '(.experimental.clash_api.secret // "") | select(test("[\x00-\x1f\x7f]") | not) | "Authorization: Bearer " + .' "$runtime" > "$work/auth" 2>/dev/null || exit 1
-    code=$(/system/bin/curl -q -gs --noproxy '*' --max-time 20 -o /dev/null -w '%{http_code}' -H "@$work/auth" -X PUT "http://$host:$port/providers/proxies/$tag") || die '更新超时或控制器不可用。'
-    case "$code" in 204|200) echo '{}' ;; 401|403) die '控制器鉴权失败。' ;; *) die "核心更新失败（HTTP $code）。" ;; esac
+      .tag | select(. != "." and . != ".." and (test("[/\x00-\x1f\x7f]") | not)) | @uri | sub("[+]","%20")' "$primary" 2>/dev/null) || { log_error 'not loaded'; die '该订阅未加载，请核对模板并在总览重启核心。'; }
+    controller=$("$YQ" -p=json -r -e -o=y '.experimental.clash_api.external_controller | select(type == "!!str")' "$runtime" 2>/dev/null) || { log_error 'bad controller'; die '控制器未在本机监听。'; }
+    case "${controller%:*}" in 127.0.0.1|0.0.0.0|localhost|'') host=127.0.0.1 ;; '[::]'|'[::1]') host='[::1]' ;; *) log_error 'bad controller'; die '控制器未在本机监听。' ;; esac
+    port=${controller##*:}
+    { [ "$port" -gt 0 ] && [ "$port" -le 65535 ]; } 2>/dev/null || { log_error 'bad controller'; die '控制器地址无效，请在总览重启核心。'; }
+    # The total window stays below the WebUI bridge timeout; connect attempts on
+    # the loopback controller are either refused at once or never needed.
+    total=20
+    if ! "$YQ" -p=json -r -e -o=y '(.experimental.clash_api.secret // "") | select(test("[\x00-\x1f\x7f]") | not) | "Authorization: Bearer " + .' "$runtime" > "$work/auth" 2>/dev/null; then
+        log_error 'bad secret'
+        die '更新失败：控制器密钥配置无效。'
+    fi
+    rc=0
+    code=$(/system/bin/curl -q -gs --noproxy '*' --connect-timeout 2 --max-time "$total" -o /dev/null -w '%{http_code}' -H "@$work/auth" -X PUT "http://$host:$port/providers/proxies/$tag" 2>/dev/null) || rc=$?
+    if [ "$rc" != 0 ]; then
+        case "$rc" in
+            7) log_error 'connect refused'; die '更新失败：控制器拒绝连接，核心可能未在运行。' ;;
+            28) log_error 'timeout'; die "更新失败：等待控制器响应超时（${total}s）。" ;;
+            6) log_error 'not found'; die '更新失败：控制器地址无法解析。' ;;
+            *) log_error 'connect error'; die '更新失败：无法连接控制器。' ;;
+        esac
+    fi
+    case "$code" in
+        200|204) echo '{}' ;;
+        401|403) log_error 'auth rejected'; die '更新失败：控制器鉴权失败。' ;;
+        404) log_error 'not loaded'; die '核心没有该订阅（HTTP 404），请核对模板并在总览重启核心。' ;;
+        *) log_error "http $code"; die "核心更新失败（HTTP $code）。" ;;
+    esac
     exit 0
 fi
 if [ "$op" = bind ]; then

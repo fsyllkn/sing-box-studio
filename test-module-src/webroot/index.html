@@ -38,37 +38,47 @@
         <button id="logs-refresh" class="reload" hidden><svg aria-hidden="true"><use href="#refresh-icon"/></svg>刷新日志</button>
     </div>
     <p id="complete-hint" class="notice warning" hidden>已选择完整配置，用户散装设置暂停。请在「订阅」切回散装配置，或切换到默认模板维护兜底。</p>
-    <div id="message" class="notice" role="status">正在读取策略…</div>
+    <div id="message" class="notice" role="status" tabindex="0">正在读取策略…</div>
     <section id="logs-panel" class="card" aria-label="日志" hidden>
-      <p class="notice" role="status" id="logs-status"></p>
+      <p class="notice" role="status" id="logs-status" tabindex="0"></p>
+      <h2 id="logs-events-heading">服务启动记录</h2>
+      <p class="notice" id="logs-events-note">最新在前 · ✓ 成功 ✕ 失败 ⚠ 需注意；失败行附安全建议，仅显示已识别的脱敏事件。</p>
       <pre id="logs-events"></pre>
       <h2 id="logs-heading">错误与警告</h2>
       <p class="notice" id="logs-note">按文件汇总最近 64 KiB 的脱敏诊断，可能包含此前启动记录。</p>
       <pre id="logs-errors"></pre>
     </section>
     <section id="overview-panel" class="card">
-      <label class="master">Sing-box 服务<input id="service-enabled" type="checkbox" disabled></label>
-      <button id="service-restart" disabled><svg aria-hidden="true"><use href="#refresh-icon"/></svg>重启 Sing-box 核心</button>
-      <label class="master">热点与 USB 共享代理<input id="shared-enabled" type="checkbox" disabled></label>
-      <p class="notice" id="shared-hint">默认关闭，按模板保存。建议先打开系统热点或 USB 共享，再启动或重启核心。关闭代理后也需重启核心生效。</p>
-      <div class="toolbar"><h2>运行状态</h2><button id="refresh-status" class="reload">刷新状态</button></div>
-      <div id="runtime" role="status">正在确认服务状态…</div>
-      <p id="fallback-hint" class="notice warning" role="status" hidden></p>
+      <div class="ovs">
+        <label class="master">Sing-box 服务<input id="service-enabled" type="checkbox" disabled></label>
+        <button id="service-restart" disabled><svg aria-hidden="true"><use href="#refresh-icon"/></svg>重启 Sing-box 核心</button>
+      </div>
+      <div class="ovs">
+        <div class="toolbar"><h2>运行状态</h2><button id="refresh-status" class="reload">刷新状态</button></div>
+        <div id="runtime" role="status">正在确认服务状态…</div>
+        <p id="fallback-hint" class="notice warning" role="status" hidden></p>
+      </div>
+      <!-- build-studio.py injects the live-rate and AI egress .ovs sections here,
+           right before the shared-networking section -->
+      <div class="ovs"><label class="master">热点与 USB 共享代理<input id="shared-enabled" type="checkbox" disabled></label>
+        <p class="notice" id="shared-hint">默认关闭，按模板保存。建议先打开系统热点或 USB 共享，再启动或重启核心。关闭代理后也需重启核心生效。</p>
+      </div>
     </section>
     <section id="apps-panel" class="card" aria-label="应用白名单" hidden>
       <h2>应用白名单</h2>
+      <p class="notice">勾选只决定哪些应用交给核心处理，具体出站由规则决定。部分应用共享同一 Android UID，勾选其一，同组应用也会被一并接管；启用 DNS 劫持时，未勾选应用的普通 DNS 查询也可能由核心处理并受拒绝规则影响。</p>
       <div class="filters">
         <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input id="search" aria-label="搜索应用名或包名" type="search" placeholder="搜索应用名或包名" autocomplete="off" spellcheck="false"></label>
-        <select id="filter" aria-label="筛选应用"><option value="all">全部应用</option><option value="selected">仅已选</option><option id="filter-user" value="user">用户应用</option><option id="filter-system" value="system">系统应用</option></select>
+        <label class="cat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg><select id="filter" aria-label="按分类筛选应用"><option value="all">全部应用</option><option value="selected">仅已选</option><option id="filter-user" value="user">用户应用</option><option id="filter-system" value="system">系统应用</option></select></label>
       </div>
-      <div class="bulk">
+      <div class="bulk" id="apps-bulk">
         <span id="visible-count">读取中…</span>
-        <button id="select-visible" aria-label="勾选全部匹配结果" disabled>全选结果</button>
-        <button id="clear-visible" aria-label="取消勾选全部匹配结果" disabled>清除选择</button>
+        <button id="select-visible" title="作用于当前搜索和分类的全部匹配结果，包括列表外的条目" aria-label="勾选全部匹配结果" disabled>全选结果</button>
+        <button id="clear-visible" title="作用于当前搜索和分类的全部匹配结果，包括列表外的条目" aria-label="取消勾选全部匹配结果" disabled>取消全选</button>
       </div>
       <div id="app-scroll" tabindex="0" aria-label="应用列表" role="region">
         <div id="apps"></div>
-        <p id="empty" hidden>没有匹配的应用<br><small>请更换关键词或筛选条件</small></p>
+        <p id="empty" hidden role="status"><strong id="empty-title">没有匹配的应用</strong><small id="empty-hint">请更换关键词或分类</small><button id="reset-filters" hidden>清除搜索与分类</button></p>
       </div>
       <div class="savebar"><span id="count"></span><button id="apps-save" class="primary" disabled>保存</button></div>
     </section>
@@ -77,10 +87,23 @@
       <div class="toolbar"><h2>自定义分流</h2><button id="add-rule" disabled>＋ 添加规则</button></div>
       <label class="master">启用自定义规则与分组<input id="policy-enabled" type="checkbox" disabled></label>
       <p class="notice">选择「指定 App」可查看白名单应用的已有出站。修改已有自定义出站请点对应规则的「编辑」。同级规则首条命中生效。</p>
+      <p class="notice" id="rules-priority">实际匹配顺序：必要前置及内网路由 → 高优先级（含指定 App）→ 旧版应用出站 → 模板应用 → 普通自定义 → 原有分流；同级按列表顺序首条命中。</p>
       <div id="rules"></div>
       <div class="savebar"><span id="rules-count"></span><button id="rules-check" disabled>检查规则</button><button id="rules-save" class="primary" disabled>保存规则</button></div>
     </section>
-    <details class="help" id="rule-mirror" style="margin-top:12px">
+    <section id="home-panel" class="card" aria-label="回家与内网">
+      <div class="toolbar">
+        <input id="home-target" type="hidden" value="custom"><h2>回家与内网</h2>
+        <button id="home-reload" class="reload">重读路由</button>
+      </div>
+      <label class="master">启用内网路由<input id="home-enabled" type="checkbox" disabled></label>
+      <div id="home-message" class="notice" role="status" tabindex="0">正在读取路由…</div>
+      <button id="home-add" disabled>＋ 新增路由</button>
+      <details id="home-presets" hidden><summary>添加预置回家路由</summary><p>添加后填写目标网段，确认出站分组已启用，再打开路由和总开关并保存。</p></details>
+      <div id="home-routes"></div>
+      <div class="savebar"><span id="home-count"></span><button id="home-check" disabled>检查路由</button><button id="home-save" class="primary" disabled>保存路由</button></div>
+    </section>
+    <details class="help" id="rule-mirror">
       <summary>规则集拉取代理</summary>
       <p>当前模板的 GitHub 远程 SRS 使用 HTTPS 加速站拉取，启动前无需本机代理。留空恢复原地址。</p>
       <label class="field">加速站根地址<input type="url" id="mirror-prefix" placeholder="https://mirror.example.org/" autocomplete="off" spellcheck="false" maxlength="256" disabled></label>
@@ -88,18 +111,6 @@
       <div class="toolbar"><button id="mirror-clear" disabled>清空地址</button><button id="mirror-save" class="primary" disabled>保存设置</button></div>
       <p id="mirror-status" role="status"></p>
     </details>
-    <section id="home-panel" class="card" aria-label="回家与内网">
-      <div class="toolbar">
-        <input id="home-target" type="hidden" value="custom"><h2>回家与内网</h2>
-        <button id="home-reload" class="reload">重读路由</button>
-      </div>
-      <label class="master">启用内网路由<input id="home-enabled" type="checkbox" disabled></label>
-      <div id="home-message" class="notice" role="status">正在读取路由…</div>
-      <button id="home-add" disabled>＋ 新增路由</button>
-      <details id="home-presets" hidden><summary>添加预置回家路由</summary><p>添加后填写目标网段，确认出站分组已启用，再打开路由和总开关并保存。</p></details>
-      <div id="home-routes"></div>
-      <div class="savebar"><span id="home-count"></span><button id="home-check" disabled>检查路由</button><button id="home-save" class="primary" disabled>保存路由</button></div>
-    </section>
     </div>
     <section id="groups-panel" class="card" hidden>
       <p class="notice">启动时优先沿用有效选择，否则选取首个匹配节点。无匹配时核心按 Compatible 兼容直连，流量不经代理，可能直接访问当前网络同地址设备，请检查来源与筛选条件。</p>
@@ -111,11 +122,13 @@
       <div class="savebar"><span id="groups-count"></span><button id="groups-check" disabled>检查分组</button><button id="groups-save" class="primary" disabled>保存分组</button></div>
     </section>
     <div id="subscriptions-panel" hidden>
-      <div id="sub-message" class="notice" role="status"></div>
+      <div id="sub-message" class="notice" role="status" tabindex="0"></div>
       <section class="card" aria-labelledby="sub-title">
         <div class="toolbar"><h2 id="sub-title">配置文件</h2><button class="reload" id="sub-refresh">重读配置</button></div>
+        <p id="sub-live" class="notice" role="status">当前生效的 Providers：正在确认…</p>
         <div id="sub-complete-info" hidden><p id="sub-complete-status" class="notice"></p><button id="sub-toggle-full"></button></div>
-        <p id="sub-mode" class="notice"></p>
+        <details id="sub-mode" class="notice" hidden><summary id="sub-mode-summary"></summary><p id="sub-mode-text"></p></details>
+        <div class="sub-part" id="sub-part" hidden><strong>来源列表</strong><span class="sub-count" id="sub-count"></span></div>
         <div id="sub-items"></div>
         <details id="sub-editor">
         <summary>新增配置</summary>
@@ -126,8 +139,8 @@
         <div id="sub-local-fields">
           <label class="master" id="sub-full-field">完整 Sing-box 配置<input id="sub-full" type="checkbox"></label>
           <label class="master" id="sub-fragment-field">导入散装配置<input id="sub-fragment" type="checkbox"></label>
-          <p class="notice" id="sub-fragment-help" hidden>按原文件名替换当前用户模板中的单个文件：base.json、dns.json、route.json、groups.json、include-packages.json、home-network.json 或 policy.json。providers.json 单独写入 config/，非空时优先于订阅页，需提前准备引用文件。先与现有配置一起校验，不修改默认模板。</p>
-          <p class="notice" id="sub-full-help" hidden>仅导入可信的独立 JSON。校验通过后写入 config/config.json，优先于所有散装配置。白名单、规则、分组、内网、规则集加速及订阅不再叠加。相对路径以模块数据目录为准。</p>
+          <p class="notice" id="sub-fragment-help" hidden>按原文件名替换当前用户模板中的单个文件：base.json、dns.json、route.json、groups.json、include-packages.json、home-network.json 或 policy.json。providers.json 单独写入 config/：非空时优先于订阅页来源，两者不合并，请先放好它引用的文件。导入前与现有配置整体校验，默认模板不受影响。</p>
+          <p class="notice" id="sub-full-help" hidden>仅导入可信的独立 JSON。校验通过后写入 config/config.json，优先于所有散装配置和订阅来源，不与任何设置叠加：白名单、规则、分组、内网、规则集加速及订阅全部暂停。相对路径以模块数据目录为准。</p>
           <label class="field">配置文件 · 最多 4 MiB<input id="sub-file" type="file" accept=".yaml,.yml,.txt,.json,text/*,application/json,application/yaml"></label>
           <p id="sub-node-help" class="notice">YAML 支持带注释的 proxies；TXT 每行一个分享链接；JSON 支持单节点、数组或 outbounds。</p>
           <details id="sub-manual"><summary>无法选文件？粘贴文件内容</summary><label class="field">格式<select id="sub-format"><option value="yaml">YAML</option><option value="txt">TXT</option><option value="json">JSON</option></select></label><textarea id="sub-text" aria-label="文件内容" rows="5" spellcheck="false" autocomplete="off"></textarea></details>
@@ -142,8 +155,8 @@
       </section>
       <details class="help" id="sub-template" hidden>
         <summary id="sub-template-title">基础模板</summary>
-        <p>内置模板提供基础运行设置、DNS、分流规则和策略组。通用与 AI 分组跟随新来源，内网组需指定可信来源并可用正则筛选。</p>
-        <p>恢复会备份并替换上述四项，重置内置分组来源。保留订阅、主清单、应用白名单、自定义规则与分组、回家设置和规则集加速地址。</p>
+        <p>内置模板提供基础运行设置、DNS、分流规则和策略组，与默认模板相互独立。通用与 AI 分组跟随新来源，内网组需指定可信来源并可用正则筛选。</p>
+        <p>恢复前自动备份，替换基础设置、DNS、路由和分组四项，并重置内置分组来源。订阅、主清单 providers.json、应用白名单、自定义规则与分组、回家设置和规则集加速地址全部保留。</p>
         <button id="sub-restore-template">恢复内置模板</button>
       </details>
       <section class="card" id="sub-bindings" hidden>
@@ -153,7 +166,7 @@
       </section>
       <section class="card" id="sub-manifest" hidden>
         <h2>自定义配置</h2>
-        <p class="notice">来自 providers.json，清单只读。本地文件可查看，运行中的远程订阅可更新。</p>
+        <p class="notice">来自 providers.json，清单只读，非空时优先于下方来源。本地文件可查看，运行中的远程订阅可更新。</p>
         <div id="sub-primary"></div>
       </section>
     </div>
@@ -168,8 +181,8 @@
         <p>「热点与 USB 共享代理」让匹配共享接口的设备流量按模板规则分流。仅预置常见接口名。若重新开启共享后未接管，请保持共享开启并重启核心，再从电脑检查出口。</p>
       </details>
       <details><summary>02 · 应用　选择接管范围</summary>
-        <p>搜索应用名或包名，勾选后点「保存」。勾选只决定哪些应用交给核心处理，具体走哪个出站由规则决定。空名单关闭本机应用接管，不影响共享网络。</p>
-        <p>全选和清除作用于全部匹配结果。多用户按包名合并；兼容模式仅列主用户包名。安装或卸载后点「重新读取」，已选但未找到的包名会保留到手动取消。</p>
+        <p>搜索应用名或包名，勾选后点「保存」。空名单关闭本机应用接管，不影响共享网络。</p>
+        <p>「全选结果」和「取消全选」作用于当前搜索和分类的全部匹配结果，包括列表外的条目。多用户按包名合并；兼容模式仅列主用户包名。安装或卸载后点「重新读取」，已选但未找到的包名会保留到手动取消。</p>
         <p id="source">应用列表仅在本地读取</p><code id="path"></code>
       </details>
       <details><summary>03 · 规则　指定出站与内网路由</summary>
@@ -179,7 +192,6 @@
           <li><strong>按目标：</strong>可选完整域名、后缀、关键词、正则、IP 网段或已有规则集。每行一个值，命中任一即可。例如域名后缀填 <code>example.com</code>，不带协议、路径或通配符。</li>
           <li>点「加入草稿」，检查顺序后点「保存规则」。同级首条命中，具体条件放在宽泛条件之前。</li>
         </ol>
-        <p><strong>匹配顺序：</strong>必要前置处理与回家路由 → 高优先级规则（含指定 App）→ 旧版应用出站 → 模板应用规则 → 普通自定义规则 → 原有分流。</p>
         <p><strong>规则集拉取代理：</strong>启动时无法直连 GitHub，可在此填写可信 HTTPS 加速站根地址，保存后在总览启动或重启核心。用户和默认模板分别设置，建议兜底也验证下载通道。仅改写生成配置中的 GitHub Release、Raw 远程二进制 .srs 地址，不清除已有缓存。</p>
         <p><strong>回家与内网：</strong>单独启用并保存路由。网段如 <code>10.0.0.0/24</code>，每行一个，按顺序匹配。Wi-Fi 名称按大小写和空格完整匹配；匹配时直连目标网段，否则走指定分组。留空始终走指定分组，请选择能访问内网的可信节点。指定分组零匹配时按 Compatible 兼容直连，可能直接访问当前网络同地址设备，请检查分组来源与筛选。</p>
       </details>
@@ -203,7 +215,7 @@
         <p>显示「仅作备用」时，先检查当前模板的主清单。保存后在总览启动或重启核心，再从总览和订阅页核对实际加载结果。</p>
       </details>
       <details><summary>06 · 日志　排查启动与连接问题</summary>
-        <p>选「日志」查看启动、回退和构建错误。优先查看首次失败的文件与行列；生成配置的行号不等于原文件行号。选「内核日志」查看核心警告与错误的脱敏摘要。</p>
+        <p>「服务启动记录」按时间列出每次尝试、回退与结果：✓ 成功、✕ 失败、⚠ 需注意，失败行下方附操作建议。「错误与警告」汇总模块诊断，优先查看首次失败的文件与行列；生成配置的行号不等于原文件行号。选「内核日志」只看核心 ERROR/WARN 的脱敏摘要。</p>
         <p>点「刷新日志」更新。摘要可能包含较早记录，核心关闭日志或另存时也可能没有记录。</p>
       </details>
       <details><summary>配置优先级与兜底机制</summary>

@@ -33,10 +33,12 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
   let html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
   if (traffic) {
     const before = html;
-    html = html.replace('      <p id="fallback-hint"',
-      fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8') + '      <p id="fallback-hint"');
-    html = html.replace('      <label class="master">热点与 USB 共享代理',
-      fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8') + '      <label class="master">热点与 USB 共享代理');
+    // Mirrors the build: both widget sections land in front of the
+    // shared-networking section, after runtime status and the fallback hint.
+    const widgets = fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' +
+      fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n';
+    html = html.replace('      <div class="ovs"><label class="master">热点与 USB 共享代理',
+      widgets + '      <div class="ovs"><label class="master">热点与 USB 共享代理');
     assert.notEqual(html, before);
   }
   const window = new Window({settings:{disableJavaScriptFileLoading:true,disableCSSFileLoading:true}});
@@ -60,6 +62,8 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
     await loaded({elements});
   };
   const commands = [], saves = [], checks = [], confirmations = [];
+  const f0 = arguments[0] || {};
+  const pendingUpdates = [];
   const policy = {version:1,enabled:true,groups:[],apps:legacyApps,rules};
   const saved = new Map();
   const catalog = {providers:[{tag:'self',enabled:true}],groups:[{tag:'direct',type:'direct',sources:[]},{tag:'主组',type:'selector',sources:['self'],include:'东京'}],ruleSets:['demo']};
@@ -115,6 +119,14 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
           }
           else if (command.includes("'begin'")) output='f'.repeat(32);
           else if (command.includes("'chunk'")) (calls.chunks ||= []).push(Buffer.from(arg,'base64'));
+          else if (command.includes("'update'")) {
+            calls.update=JSON.parse(Buffer.from(arg,'base64').toString());
+            if (f0.updateMode === 'hang') { pendingUpdates.push(() => window[callback](0,'{}','')); return; }
+            if (f0.updateMode === 'fail') { errno = 1; error = '更新失败：控制器鉴权失败。\n'; }
+            if (f0.updateMode === 'raw') { errno = 1; error = 'curl: (7) Failed to connect to 127.0.0.1 port 9090: Connection refused\n'; }
+            if (f0.updateMode === 'leak') { errno = 1; error = '更新失败：https://user:token@host.example/subscription。\n'; }
+            else output = '{}';
+          }
           else if (command.includes("'view'")) {
             calls.view=JSON.parse(Buffer.from(arg,'base64').toString());
             output=JSON.stringify({content:Buffer.from('中文节点\n</textarea><script>bad()</script>').toString('base64')});
@@ -126,7 +138,7 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
             if (command.includes("'delete'")) calls.sub=null;
             if (command.includes("'edit'")) calls.edit=JSON.parse(Buffer.from(arg,'base64').toString());
             if (command.includes("'bind'")) calls.bind=JSON.parse(Buffer.from(arg,'base64').toString());
-            output=JSON.stringify({revision,templateType:calls.templateType||'modified',fragmentRevision:revision,complete:{revision,status:calls.full||"none"},groups:calls.bindings,mode:calls.mode || 'web',primary:calls.mode==='primary'?(calls.primary || [{tag:'原订阅',type:'remote'}]):[],items:calls.sub?[{tag:calls.sub.tag,file:'a.txt',update_interval:calls.sub.interval}]:[]});
+            output=JSON.stringify({revision,templateType:calls.templateType||'modified',fragmentRevision:revision,complete:{revision,status:calls.full||"none"},groups:calls.bindings,mode:calls.mode || 'web',primary:calls.mode==='primary'?(calls.primary || [{tag:'原订阅',type:'remote'}]):[],items:(calls.items ?? (calls.sub?[{tag:calls.sub.tag,file:'a.txt',update_interval:calls.sub.interval}]:[]))});
           }
         }
         else if (script === 'home-settings') {
@@ -153,7 +165,10 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
           const op = command.split("'").at(-2);
           assert.ok(['start','restart','stop','state','logs'].includes(op));
           if (op === 'logs') output=calls.logs || '';
-          else if (op === 'state') output = calls.runtime || `${calls.service} ${calls.service==='on'?'running':'stopped'} 28 15 10 0\n`;
+          else if (op === 'state') {
+            if (f0.failState) { errno = 1; error = 'Synthetic state failure'; }
+            else output = calls.runtime || `${calls.service} ${calls.service==='on'?'running':'stopped'} 28 15 10 0\n`;
+          }
           else if (calls.failService) { errno=1; error='已有 Action'; }
           else calls.service = op === 'stop' ? 'off' : 'on';
         }
@@ -181,7 +196,7 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
       : fs.readFileSync(path.join(webroot,src),'utf8');
     window.eval(source);
   }
-  return { initial:true, window, elements, commands, saves, checks, confirmations, calls, trafficSockets, paint() { frames.splice(0).forEach(fn => fn()); }, denyConfirm() { allowConfirm = false; } };
+  return { initial:true, window, elements, commands, saves, checks, confirmations, calls, trafficSockets, paint() { frames.splice(0).forEach(fn => fn()); }, denyConfirm() { allowConfirm = false; }, flushUpdates() { pendingUpdates.splice(0).forEach(flush => flush()); } };
 }
 
 async function loaded(f) {
@@ -221,11 +236,12 @@ test('one WebUI source list handles adding and removing spares without editing t
   assert.doesNotMatch(e['sub-primary'].textContent,/删除/);
   e['sub-remote'].click(); e['sub-name'].value='备用节点'; e['sub-url'].value='https://test.invalid/private';
   await e['sub-add'].fire('click');
-  assert.ok(!e['sub-editor'].open); assert.equal(e['sub-title'].textContent,'配置文件 · 1');
+  assert.ok(!e['sub-editor'].open); assert.equal(e['sub-title'].textContent,'配置文件');
+  assert.ok(!e['sub-part'].hidden); assert.equal(e['sub-count'].textContent,'1 个来源');
   assert.match(e['sub-message'].textContent,/备用节点.*仅作备用/);
   const more=e['sub-items'].querySelector('details'); assert.ok(!more.open);
   more.open=true; await more.querySelector('button.delete').fire('click');
-  assert.ok(e['sub-editor'].open); assert.equal(e['sub-title'].textContent,'配置文件 · 0');
+  assert.ok(e['sub-editor'].open); assert.ok(e['sub-part'].hidden);
   f.calls.mode='invalid'; await e['sub-refresh'].fire('click');
   assert.ok(e['sub-manifest'].hidden); assert.match(e['sub-mode'].textContent,/格式异常/);
   f.calls.mode='web'; await e['sub-refresh'].fire('click');
@@ -246,6 +262,240 @@ test('subscription editor sends the chosen interval and exact group selection',a
   await group.querySelector('button').fire('click');
   assert.deepEqual(f.calls.bind.sources,['example']);
   assert.match(e['sub-message'].textContent,/重启核心/);
+});
+
+test('source rows show type, interval and status chips and never echo addresses',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.items=[{tag:'机场A',file:'a.json',update_interval:'24h',enabled:true,loaded:true},
+    {tag:'机场B',file:'b.json',update_interval:'6h',enabled:false},
+    {tag:'自选节点',file:'c.txt',enabled:true,loaded:false}];
+  await e['subscriptions-tab'].fire('click');
+  const rows=[...e['sub-items'].querySelectorAll('.sub-row')];
+  assert.equal(rows.length,3);
+  assert.ok(!e['sub-part'].hidden); assert.equal(e['sub-count'].textContent,'3 个来源');
+  const chips=row=>[...row.querySelectorAll('.sub-chip')].map(c=>c.textContent);
+  assert.deepEqual(chips(rows[0]),['远程订阅','24h','已加载']);
+  assert.deepEqual(chips(rows[1]),['远程订阅','6h','已停用']);
+  assert.deepEqual(chips(rows[2]),['本地文件','TXT','未加载']);
+  const [run,pause,view]=rows.map(r=>r.querySelector('button'));
+  assert.equal(run.textContent,'更新'); assert.equal(run.className,'primary');
+  assert.ok(!run.disabled && !run.title);
+  assert.ok(pause.disabled); assert.match(pause.title,/未启用或仅作备用/);
+  assert.equal(view.textContent,'查看');
+  assert.doesNotMatch(e['sub-items'].textContent,/https?:\/\/|:\/\/|url/i);
+  await run.fire('click');
+  assert.ok(f.commands.some(c=>c.includes("'update'")));
+  await new Promise(resolve=>setTimeout(resolve,10)); // let the detached update settle
+  assert.match(e['sub-message'].textContent,/核心已更新「机场A」/);
+  assert.equal(run.textContent,'更新'); assert.ok(!run.disabled);
+  f.calls.mode='primary'; await e['sub-refresh'].fire('click');
+  assert.deepEqual(chips(e['sub-items'].querySelector('.sub-row')),['远程订阅','24h','仅作备用']);
+  assert.ok(e['sub-items'].querySelector('.sub-row button').disabled);
+});
+
+test('provider updates run single-flight and never lock the whole UI',async()=>{
+  const f=fixture({updateMode:'hang'}); await loaded(f); const e=f.elements;
+  f.calls.items=[{tag:'机场A',file:'a.json',update_interval:'24h',enabled:true,loaded:true}];
+  await e['subscriptions-tab'].fire('click');
+  const run=e['sub-items'].querySelector('.sub-row button');
+  await run.fire('click');
+  assert.equal(run.textContent,'更新中…'); assert.ok(run.disabled);
+  // The update owns no global busy lock: pages stay open for reading logs.
+  assert.ok(!e['logs-tab'].disabled && !e['overview-tab'].disabled);
+  assert.ok(!e['sub-refresh'].disabled);
+  assert.match(e['sub-message'].textContent,/正在向核心请求更新/);
+  run.onclick(); // a second click while in flight is ignored
+  assert.equal(f.commands.filter(c=>c.includes("'update'")).length,1);
+  f.flushUpdates();
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.match(e['sub-message'].textContent,/核心已更新「机场A」/);
+  assert.equal(run.textContent,'更新'); assert.ok(!run.disabled);
+});
+
+test('provider update failures point at the log page',async()=>{
+  const f=fixture({updateMode:'fail'}); await loaded(f); const e=f.elements;
+  f.calls.items=[{tag:'机场B',file:'b.json',update_interval:'6h',enabled:true,loaded:true}];
+  await e['subscriptions-tab'].fire('click');
+  await e['sub-items'].querySelector('.sub-row button').fire('click');
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.match(e['sub-message'].textContent,/更新失败：控制器鉴权失败/);
+  assert.match(e['sub-message'].textContent,/「日志」页/);
+});
+
+test('raw backend stderr is never shown on the update lane',async()=>{
+  const f=fixture({updateMode:'raw'}); await loaded(f); const e=f.elements;
+  f.calls.items=[{tag:'机场C',file:'c.json',update_interval:'12h',enabled:true,loaded:true}];
+  await e['subscriptions-tab'].fire('click');
+  await e['sub-items'].querySelector('.sub-row button').fire('click');
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.match(e['sub-message'].textContent,/更新失败，请重读配置/);
+  assert.ok(!e['sub-message'].textContent.includes('curl'));
+  assert.ok(!e['sub-message'].textContent.includes('127.0.0.1'));
+});
+
+test('a fake "更新失败：" prefix cannot smuggle a URL into the notice',async()=>{
+  const f=fixture({updateMode:'leak'}); await loaded(f); const e=f.elements;
+  f.calls.items=[{tag:'机场D',file:'d.json',update_interval:'24h',enabled:true,loaded:true}];
+  await e['subscriptions-tab'].fire('click');
+  await e['sub-items'].querySelector('.sub-row button').fire('click');
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.match(e['sub-message'].textContent,/更新失败，请重读配置/);
+  assert.ok(!e['sub-message'].textContent.includes('https'));
+  assert.ok(!e['sub-message'].textContent.includes('host.example'));
+  assert.ok(!e['sub-message'].textContent.includes('user:token'));
+});
+
+test('a stale update reply never overwrites the next target page',async()=>{
+  const f=fixture({updateMode:'hang'}); await loaded(f); const e=f.elements;
+  f.calls.items=[{tag:'机场A',file:'a.json',update_interval:'24h',enabled:true,loaded:true}];
+  await e['subscriptions-tab'].fire('click');
+  await e['sub-items'].querySelector('.sub-row button').fire('click');
+  assert.match(e['sub-message'].textContent,/正在向核心请求更新「机场A」/);
+  e['target'].value='defaults'; await e['target'].fire('change');
+  await new Promise(resolve=>setTimeout(resolve,15));
+  f.flushUpdates(); // the old request finishes after the switch
+  await new Promise(resolve=>setTimeout(resolve,15));
+  assert.doesNotMatch(e['sub-message'].textContent,/核心已更新/);
+});
+
+test('mode notices state manifest priority, corruption and the independent fallback',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.mode='primary'; await e['subscriptions-tab'].fire('click');
+  await new Promise(r=>setTimeout(r,25)); // let the page-switch lazy read settle
+  assert.match(e['sub-mode'].textContent,/providers\.json，清单只读/);
+  assert.match(e['sub-mode'].textContent,/仅作备用.*默认模板仍独立保存/);
+  f.calls.mode='invalid'; await e['sub-refresh'].fire('click');
+  assert.match(e['sub-mode'].textContent,/格式异常/);
+  assert.match(e['sub-mode'].textContent,/损坏不当作空清单/);
+  assert.match(e['sub-mode'].textContent,/不会改用这里的配置文件/);
+  f.calls.mode='web'; await e['sub-refresh'].fire('click');
+  assert.match(e['sub-mode'].textContent,/默认模板独立保存/);
+});
+
+test('subscriptions title states the live providers tier, source and count',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  async function live(text) { f.calls.runtime=text; await e['refresh-status'].fire('click'); await loaded(f); return e['sub-live'].textContent; }
+  // Mixed replies: the tier names the template/node mix, the parenthetical
+  // the provider origin and count - both straight from the state fields.
+  assert.equal(await live('on running 28 15 10 0 source=web:5\n'),'当前生效的 Providers：用户模板 · 用户节点（订阅页导入 5 个）');
+  assert.equal(await live('on running 28 15 10 0 source=primary:3\n'),'当前生效的 Providers：用户模板 · 用户节点（providers.json 3 个）');
+  assert.equal(await live('on fallback 20 15 10 0 source=web:2\n'),'当前生效的 Providers：默认模板 · 用户节点（订阅页导入 2 个）');
+  assert.equal(await live('on running_default_providers 20 15 10 0\n'),'当前生效的 Providers：用户模板 · 默认节点兜底');
+  assert.equal(await live('on default 20 15 10 0\n'),'当前生效的 Providers：默认模板 · 默认节点');
+  // A running core that reported no source never gets an invented one.
+  assert.equal(await live('on running 20 15 10 0\n'),'当前生效的 Providers：用户模板 · 用户节点');
+  // The complete config is a source of its own and never stacks counts.
+  assert.equal(await live('on running 20 15 10 0 source=complete\n'),'当前生效的 Providers：完整配置 · 不与散装配置和订阅叠加');
+  assert.equal(await live('on setup 30 20 10 0\n'),'当前生效的 Providers：初始化模式 · 代理分组已阻断，无生效来源');
+  // A stopped core simply has nothing effective.
+  assert.equal(await live('off stopped 0 0 0 0\n'),'当前生效的 Providers：核心已停止，无生效来源');
+});
+
+test('a failed state read leaves the live providers unknown instead of guessed',async()=>{
+  const f=fixture({failState:true}); await loaded(f); const e=f.elements;
+  // The startup read already failed: the line states the unknown outright.
+  assert.equal(e['sub-live'].textContent,'当前生效的 Providers：未知 · 状态读取失败，请刷新。');
+  assert.match(e.runtime.textContent,/服务状态读取失败/);
+  // A manual refresh keeps the honest unknown - never a guessed tier.
+  await e['refresh-status'].fire('click'); await loaded(f);
+  assert.match(e['sub-live'].textContent,/未知 · 状态读取失败/);
+});
+
+test('entering subscriptions refreshes the live line on demand, without polling or draft loss',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.runtime='on running 28 15 10 0 source=web:4\n';
+  await e['subscriptions-tab'].fire('click'); await loaded(f);
+  assert.match(e['sub-live'].textContent,/用户模板 · 用户节点（订阅页导入 4 个）/);
+  e['sub-name'].value='草稿'; await e['sub-name'].fire('input');
+  const states=()=>f.commands.filter(c=>c.endsWith("'state'")).length;
+  // Going away and coming back refreshes exactly once per entry.
+  await e['overview-tab'].fire('click'); await loaded(f);
+  f.calls.runtime='on fallback 20 15 10 0 source=web:4\n';
+  const before=states();
+  await e['subscriptions-tab'].fire('click'); await loaded(f);
+  assert.equal(states(),before+1);
+  assert.match(e['sub-live'].textContent,/默认模板 · 用户节点/);
+  // Idling on the page polls nothing: no further state reads arrive.
+  await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal(states(),before+1);
+  // The manual overview refresh keeps the line fresh too, drafts intact.
+  await e['overview-tab'].fire('click'); await loaded(f);
+  f.calls.runtime='on default 20 15 10 0\n';
+  await e['refresh-status'].fire('click'); await loaded(f);
+  assert.match(e['sub-live'].textContent,/默认模板 · 默认节点/);
+  await e['subscriptions-tab'].fire('click'); await loaded(f);
+  assert.equal(e['sub-name'].value,'草稿');
+  assert.ok(!e['subscriptions-dirty'].hidden);
+});
+
+test('mode rules fold behind the edit target; corruption stays open and loud',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.mode='primary'; await e['subscriptions-tab'].fire('click');
+  await new Promise(r=>setTimeout(r,25)); // let the page-switch lazy read settle
+  const box=e['sub-mode'];
+  assert.equal(box.tagName,'DETAILS');
+  assert.ok(!box.open);
+  assert.match(e['sub-mode-summary'].textContent,/编辑目标：用户配置备用来源 · providers\.json 优先/);
+  // The folded body still carries the full priority rules verbatim.
+  assert.match(e['sub-mode-text'].textContent,/providers\.json，清单只读/);
+  assert.match(e['sub-mode-text'].textContent,/默认模板仍独立保存，可单独兜底/);
+  f.calls.mode='invalid'; await e['sub-refresh'].fire('click');
+  // A corrupted manifest never folds away: it opens and stays a warning.
+  assert.ok(e['sub-mode'].open);
+  assert.match(e['sub-mode-summary'].textContent,/格式异常/);
+  assert.match(e['sub-mode-text'].textContent,/损坏不当作空清单/);
+  f.calls.mode='web'; await e['sub-refresh'].fire('click');
+  assert.ok(!e['sub-mode'].open);
+  assert.match(e['sub-mode-summary'].textContent,/providers\.json 为空时生效/);
+  assert.ok(e['sub-mode'].classList.contains('warning')===false);
+});
+
+test('sub-refresh re-reads the running state itself; the mode line names the edited target',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  const states=()=>f.commands.filter(c=>c.endsWith("'state'")).length;
+  // On the custom target the folded goal names 用户配置, not a hard-coded 用户模板.
+  await e['subscriptions-tab'].fire('click'); await loaded(f);
+  assert.match(e['sub-mode-summary'].textContent,/编辑目标：用户配置订阅来源 · providers\.json 为空时生效/);
+  // Switching to the default template renames the goal line.
+  e.target.value='defaults'; await e.target.fire('change'); await loaded(f);
+  await e['subscriptions-tab'].fire('click'); await loaded(f);
+  assert.match(e['sub-mode-summary'].textContent,/编辑目标：默认模板订阅来源 · providers\.json 为空时生效/);
+  // Pressing the page's own 重读配置 refreshes the live line in the same
+  // round - no detour through the overview refresh button.
+  f.calls.runtime='on running 28 15 10 0 source=web:4\n';
+  const before=states();
+  f.calls.mode='primary'; await e['sub-refresh'].fire('click'); await loaded(f);
+  for (let i=0;i<100 && states()===before;i++) await new Promise(r=>setTimeout(r,2));
+  assert.equal(states(),before+1);
+  assert.match(e['sub-live'].textContent,/用户模板 · 用户节点（订阅页导入 4 个）/);
+  assert.match(e['sub-mode-summary'].textContent,/编辑目标：默认模板备用来源 · providers\.json 优先/);
+  // The draft-discard confirm on the refresh stays: rejecting it keeps the
+  // draft and skips both re-read and state sync.
+  f.calls.items=[{tag:'机场A',file:'a.json',update_interval:'24h',enabled:true,loaded:true}];
+  f.calls.mode='web'; await e['sub-refresh'].fire('click'); await loaded(f);
+  const more=e['sub-items'].querySelector('details.sub-more'); more.open=true;
+  const toggle=more.querySelector('input[type=checkbox]');
+  toggle.checked=false; toggle.dispatchEvent(new f.window.Event('change',{bubbles:true}));
+  f.denyConfirm();
+  const rejected=states(); f.calls.runtime='off stopped 0 0 0 0\n';
+  await e['sub-refresh'].fire('click'); await loaded(f);
+  assert.equal(f.confirmations.at(-1),'继续将放弃其他未保存的来源修改，是否继续？');
+  assert.equal(states(),rejected);
+  assert.match(e['sub-live'].textContent,/订阅页导入 4 个/);  // no state re-read happened
+});
+
+test('full and fragment import helps state the exact takeover rules',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  await e['subscriptions-tab'].fire('click');
+  e['sub-full'].checked=true; await e['sub-full'].fire('change');
+  assert.ok(!e['sub-full-help'].hidden);
+  assert.match(e['sub-full-help'].textContent,/优先于所有散装配置和订阅来源，不与任何设置叠加/);
+  assert.match(e['sub-full-help'].textContent,/config\/config\.json/);
+  e['sub-full'].checked=false; e['sub-fragment'].checked=true; await e['sub-fragment'].fire('change');
+  assert.ok(!e['sub-fragment-help'].hidden);
+  assert.match(e['sub-fragment-help'].textContent,/providers\.json/);
+  assert.match(e['sub-fragment-help'].textContent,/非空时优先于订阅页来源，两者不合并/);
+  assert.match(e['sub-fragment-help'].textContent,/默认模板不受影响/);
 });
 
 test('local configuration opens a private read-only viewer; deletion is folded and confirmed',async()=>{
@@ -305,7 +555,9 @@ test('subscription uploads preserve independent drafts, chunk Unicode safely, an
   assert.doesNotMatch(e['sub-items'].textContent,/private/);
   f.calls.mode='web';await e['sub-refresh'].fire('click');assert.match(e['sub-items'].textContent,/更新/);
   assert.ok(!e['sub-items'].querySelector('.sub-row button').disabled);
-  await e['sub-items'].querySelector('button').fire('click');assert.match(e['sub-message'].textContent,/核心已更新/);
+  await e['sub-items'].querySelector('button').fire('click');
+  await new Promise(resolve=>setTimeout(resolve,10)); // let the detached update settle
+  assert.match(e['sub-message'].textContent,/核心已更新/);
   assert.equal(f.saves.length,0);
 });
 
@@ -352,16 +604,54 @@ test('modern KSU bridge renders labels safely and preserves missing packages on 
 
 test('selection count tracks checks, not search or filter size', async () => {
   const f=fixture(); await loaded(f); const e=f.elements;
-  const count=n=>assert.equal(e['visible-count'].textContent,`已勾选 ${n} / 3`);
+  // The selected count may carry a "匹配 N 项 ·" prefix while narrowed; only
+  // the checked total matters here.
+  const count=n=>assert.match(e['visible-count'].textContent,new RegExp(`已选 ${n} / 3$`));
   count(2);
   e.search.value='system'; await e.search.fire('input'); f.paint(); count(2);
-  assert.match(e.count.textContent,/筛选结果 1 项/);
+  assert.match(e.count.textContent,/匹配 1 项/);
   e.apps.querySelector('input').click(); count(3);
   e['clear-visible'].click(); count(2);
   e['select-visible'].click(); count(3);
   e.search.value=''; e.filter.value='selected'; await e.filter.fire('change');
   e.apps.querySelector('input').click(); count(2);
   e['clear-visible'].click(); count(0);
+});
+
+test('matched count scopes bulk buttons to every filtered result; empty state resets locally', async () => {
+  const packages = ['com.example.keep', ...Array.from({length: 120}, (_, i) => `org.bulk.p${String(i).padStart(3, '0')}`)];
+  const f = fixture({packages}); await loaded(f); const e = f.elements;
+  // android fails the package pattern, so the list is 2 installed + 120 kept
+  // package names: every total below is 122.
+  assert.equal(e['visible-count'].textContent, '已选 121 / 122');
+  assert.ok(!e['apps-bulk'].classList.contains('filtered'));
+  e.search.value = 'org.bulk.p'; await e.search.fire('input'); f.paint();
+  assert.ok(e['apps-bulk'].classList.contains('filtered'));
+  assert.equal(e['visible-count'].textContent, '匹配 120 项 · 已选 121 / 122');
+  assert.ok(e.apps.children.length < 25);  // virtualized: the buttons act far beyond the painted rows
+  await e['clear-visible'].fire('click');
+  assert.equal(e['visible-count'].textContent, '匹配 120 项 · 已选 1 / 122');
+  assert.match(e.count.textContent, /未保存 120 项/);
+  await e['select-visible'].fire('click');
+  // An offscreen result (only ~16 rows are painted) is covered too.
+  e.search.value = 'org.bulk.p119'; await e.search.fire('input'); f.paint();
+  assert.equal(e['visible-count'].textContent, '匹配 1 项 · 已选 121 / 122');
+  // No match: the empty state explains and offers a local reset with no shell call.
+  e.search.value = 'org.bulk.none'; await e.search.fire('input'); f.paint();
+  assert.ok(!e.empty.hidden && e['reset-filters'].hidden === false);
+  assert.equal(e['empty-title'].textContent, '没有匹配的应用');
+  const calls = f.commands.length;
+  await e['reset-filters'].fire('click');
+  assert.equal(f.commands.length, calls);
+  assert.equal(e.search.value, ''); assert.equal(e.filter.value, 'all');
+  assert.ok(e.empty.hidden);
+  assert.equal(e['visible-count'].textContent, '已选 121 / 122');
+  assert.ok(!e['apps-bulk'].classList.contains('filtered'));
+  // The category select narrows the same way and unchecks still reach all matches.
+  e.filter.value = 'user'; await e.filter.fire('change');
+  assert.equal(e['visible-count'].textContent, '匹配 1 项 · 已选 121 / 122');
+  await e['clear-visible'].fire('click');
+  assert.equal(e['visible-count'].textContent, '匹配 1 项 · 已选 120 / 122');
 });
 
 test('setup shows fallback instructions and links to the active local panel', async () => {
@@ -447,7 +737,7 @@ test('overview alone shows status and help; service changes leave policy and dra
   assert.ok(sw.checked && !e['policy-enabled'].checked);
   assert.equal(f.saves.length,1); assert.equal(f.checks.length,0);
   e['apps-tab'].click(); assert.ok(!e['apps-save'].disabled);
-  assert.equal(e['visible-count'].textContent,'已勾选 3 / 3');
+  assert.equal(e['visible-count'].textContent,'已选 3 / 3');
 });
 
 test('restart locks controls, retains drafts and cannot start a stopped core',async()=>{
@@ -726,6 +1016,65 @@ test('old overrides are managed in Rules and survive independent whitelist saves
   assert.deepEqual(f.saves[0].policy.apps,legacyApps); assert.ok(!e['rules-dirty'].hidden);
   e['rules-tab'].click(); await e['rules-save'].fire('click'); assert.deepEqual(f.saves[1].policy.apps,[]);
 });
+test('rules page partitions, counts, status chips and stowed actions', async () => {
+  const legacyApps=[{package:'com.example.keep',mode:'follow'},{package:'android',mode:'custom',target:{kind:'builtin',tag:'主组'}}];
+  const rules=[
+    {id:'r1',name:'高域名',enabled:true,priority:'high',type:'domain_suffix',values:['a.test'],target:{kind:'builtin',tag:'direct'}},
+    {id:'r2',name:'停用域名',enabled:false,priority:'high',type:'domain',values:['b.test'],target:{kind:'reject'}},
+    {id:'r3',name:'普通域名',enabled:true,priority:'normal',type:'domain_suffix',values:['c.test','a.test'],target:{kind:'custom',id:'gone'}}];
+  const f=fixture({legacyApps,rules}); await loaded(f); const e=f.elements;
+  await e['rules-tab'].fire('click');
+  const parts=[...e.rules.querySelectorAll('.rule-part')];
+  assert.equal(parts.length,3);
+  assert.match(parts[0].textContent,/高优先级 · 含指定 App/); assert.match(parts[0].textContent,/共 2 条/);
+  assert.match(parts[1].textContent,/普通自定义规则/); assert.match(parts[1].textContent,/共 1 条/);
+  assert.match(parts[2].textContent,/旧版应用出站/); assert.match(parts[2].textContent,/共 2 条/);
+  assert.ok(parts.every(p => p.querySelector('.rule-part strong') && p.querySelector('.rule-count')));
+  // The priority chain explains the actual order and the first-match rule.
+  assert.match(e['rules-priority'].textContent,/必要前置及内网路由 → 高优先级（含指定 App）→ 旧版应用出站 → 模板应用 → 普通自定义 → 原有分流/);
+  assert.match(e['rules-priority'].textContent,/首条命中/);
+  // rule-mirror now follows the home panel.
+  assert.equal(e['home-panel'].nextElementSibling,e['rule-mirror']);
+  // Cards render in partition order: high rules, then normal, then legacy.
+  const cards=[...e.rules.querySelectorAll('article')];
+  assert.equal(cards.length,5);
+  assert.deepEqual(cards.map(c => c.querySelector('.rule-name').textContent),
+    ['高域名','停用域名 · 已停用','普通域名','<img src=x onerror=bad()>','android']);
+  // Type and outbound render as status chips: reject paints danger, a gone
+  // custom group paints broken, disabled rules dim the card.
+  const chip=(card,cls) => card.querySelector('.rule-out'+cls)?.textContent;
+  assert.equal(cards[0].querySelector('.rule-type').textContent,'域名后缀');
+  assert.equal(chip(cards[0],''),'direct');
+  assert.equal(chip(cards[1],'.reject'),'拒绝连接');
+  assert.equal(chip(cards[2],'.broken'),'失效分组');
+  assert.ok(cards[1].classList.contains('rule-off') && cards[0].querySelector('.rule-line .rule-arrow'));
+  // Duplicate values across tiers still warn; the first hit wins.
+  assert.match(cards[2].textContent,/先命中「高域名」/);
+  // Edit and the enable toggle stay visible; copy/move/delete are stowed.
+  const bar=cards[0].querySelector('.rule-actions');
+  assert.deepEqual([...bar.querySelectorAll('button')].map(b=>b.textContent),['编辑','停用','更多']);
+  const extra=cards[0].querySelector('.rule-extra');
+  assert.ok(extra.hidden === true);
+  assert.deepEqual([...extra.querySelectorAll('button')].map(b=>b.textContent),['复制','下移','删除']);
+  // 更多 expands and collapses the stowed actions.
+  bar.querySelector('button:last-child').click();
+  assert.ok(extra.hidden === false && bar.querySelector('button:last-child').textContent==='收起');
+  bar.querySelector('button:last-child').click();
+  assert.ok(extra.hidden === true);
+  // The toggle button flips the enabled state and marks the draft dirty.
+  assert.deepEqual([...cards[1].querySelector('.rule-actions').querySelectorAll('button')].map(b=>b.textContent),['编辑','启用','更多']);
+  cards[1].querySelector('.rule-actions').querySelectorAll('button')[1].click();
+  assert.ok(!e['rules-dirty'].hidden);
+  assert.ok(![...e.rules.querySelectorAll('article')][1].classList.contains('rule-off'));
+  // Legacy cards keep package → outbound text and stow only delete.
+  const legacy=[...e.rules.querySelectorAll('.rule-legacy')];
+  assert.equal(legacy[0].querySelector('.rule-line').textContent,'com.example.keep → 跟随普通分流');
+  assert.deepEqual([...legacy[0].querySelector('.rule-extra').querySelectorAll('button')].map(b=>b.textContent),['删除']);
+  assert.ok(legacy[0].querySelector('.rule-extra').hidden === true);
+  // An empty policy still explains the template fallback.
+  const g=fixture(); await loaded(g); await g.elements['rules-tab'].fire('click');
+  assert.match(g.elements.rules.textContent,/尚无自定义规则，当前沿用模板分流。/);
+});
 test('built-in filters share the groups draft and restore template defaults', async () => {
   const f=fixture({studio:true}); await loaded(f); const e=f.elements;
   e['groups-tab'].click(); assert.ok(!e.preview.disabled); action(e.builtins,'编辑');
@@ -948,7 +1297,7 @@ test('backup recovery is available even when policy parsing fails', async () => 
   const f = fixture({failRead:true}); await loaded(f); const e=f.elements;
   e['overview-tab'].click(); e.history.click(); await loaded(f);
   e.backups.querySelector('button').click(); await loaded(f);
-  assert.match(e.message.textContent,/已恢复/); assert.equal(e['visible-count'].textContent,'已勾选 2 / 3');
+  assert.match(e.message.textContent,/已恢复/); assert.equal(e['visible-count'].textContent,'已选 2 / 3');
   assert.ok(f.commands.some(c => c.includes("'restore' 'custom'")));
 });
 
@@ -977,9 +1326,11 @@ test('logs show fallback, diagnostics and refreshed empty state',async()=>{
   const f=fixture(); await loaded(f); const e=f.elements;
   f.calls.logs='2026-12-19 10:00:00 try_fallback\n2026-12-19 10:00:01 fallback\nbuild.log · WARN · missing imported node file  ↳ 解释：缺少本地节点文件\ncore.log · ERROR · address already in use  ↳ 解释：端口已被占用';
   await e['logs-tab'].fire('click');
+  assert.ok(!e['logs-events-heading'].hidden && !e['logs-events-note'].hidden);
   assert.match(e['logs-events'].textContent,/启动成功.*用户节点/);
   assert.doesNotMatch(e['logs-errors'].textContent,/端口已被占用/);
   assert.match(e['logs-errors'].textContent,/missing imported node file\n  ↳ 解释：缺少本地节点文件/);
+  assert.ok(e['logs-errors'].querySelector('.log-warn'));
   e['logs-kind'].value='core'; await e['logs-kind'].fire('change');
   assert.ok(e['logs-events'].hidden);
   assert.match(e['logs-errors'].textContent,/address already in use\n  ↳ 解释：端口已被占用/);
@@ -987,6 +1338,70 @@ test('logs show fallback, diagnostics and refreshed empty state',async()=>{
   assert.ok(!e['logs-events'].hidden);
   f.calls.logs=''; await e['logs-refresh'].fire('click');
   assert.match(e['logs-events'].textContent,/暂无/);
+  assert.match(e['logs-errors'].textContent,/暂无可识别的错误或警告/);
+});
+
+test('logs mark startup outcomes, advise on failures and never echo unknown text',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.logs=['2026-12-19 09:59:00 try_user',
+    '2026-12-19 09:59:02 build_failed_user',
+    '2026-12-19 09:59:03 supervisor_cgroup_failed',
+    '2026-12-19 09:59:04 future_event',
+    '2026-12-19 09:59:05 https://raw.secret.example/path',
+    'unrecognized raw line https://raw.secret.example',
+    '2026-12-19 09:59:06 running',
+    'core.log · ERROR · address already in use  ↳ 解释：端口已被占用'].join('\n');
+  await e['logs-tab'].fire('click');
+  const events=e['logs-events'];
+  // Failures carry a marker, a mapped reason and a safe-operation tip.
+  assert.match(events.textContent,/2026-12-19 09:59:03 ✕ 守护进程无法进入独立 cgroup\n  ↳ 建议：.*重启设备/);
+  assert.match(events.textContent,/2026-12-19 09:59:02 ✕ 用户模板构建失败/);
+  assert.ok(events.querySelector('.log-bad') && events.querySelector('.log-ok'));
+  // The status line states counts and the newest record time.
+  assert.match(e['logs-status'].textContent,/启动 4 条 · 诊断 0 条 · 最近记录 2026-12-19 09:59:06 · 更新于 /);
+  // Unknown watcher keys and foreign line shapes are dropped, never echoed.
+  assert.doesNotMatch(events.textContent,/future_event|raw\.secret\.example|supervisor_cgroup_failed/);
+  assert.match(e['logs-errors'].textContent,/暂无可识别的错误或警告/);
+  assert.doesNotMatch(e['logs-errors'].textContent,/raw\.secret\.example/);
+  e['logs-kind'].value='core'; await e['logs-kind'].fire('change');
+  assert.ok(e['logs-events'].hidden && e['logs-events-heading'].hidden && e['logs-events-note'].hidden);
+  assert.equal(e['logs-heading'].textContent,'内核错误与警告');
+  assert.match(e['logs-errors'].textContent,/端口已被占用/);
+  assert.ok(e['logs-errors'].querySelector('.log-bad'));
+  assert.match(e['logs-status'].textContent,/已载入内核记录 1 条 · 更新于 /);
+});
+
+test('logs keep whitelisted CONFIG_DIAG lines, stamped WARN stays amber, and prototype keys never resolve',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.logs=['config/base.json 第2行第3列 · 键名后缺少冒号',
+    '生成配置（非原文件） · 字段类型错误',
+    'defaults/config/subscriptions/template/providers.json 第7行第2列 · 键名必须使用双引号',
+    'config/evil.json 第1行第1列 · 键名后缺少冒号',
+    'config/base.json 第2行第3列 · 完全未知的诊断原因',
+    '2026-12-19 09:59:59 constructor',
+    '2026-12-19 10:00:00 running',
+    'core.log · 2026-12-19 10:00:00 WARN · connection reset by peer  ↳ 解释：对端重置了连接，频繁出现时请检查节点及网络。',
+    'error.log · ERROR · launch aborted  ↳ 解释：启动中止'].join('\n');
+  await e['logs-tab'].fire('click');
+  const errors=e['logs-errors'].textContent;
+  // Backend-whitelisted paths and reasons are all kept verbatim.
+  assert.match(errors,/config\/base\.json 第2行第3列 · 键名后缺少冒号/);
+  assert.match(errors,/生成配置（非原文件） · 字段类型错误/);
+  assert.match(errors,/defaults\/config\/subscriptions\/template\/providers\.json 第7行第2列 · 键名必须使用双引号/);
+  // Off-whitelist paths or reasons are dropped, as is the prototype key event.
+  assert.doesNotMatch(errors,/config\/evil\.json|完全未知的诊断原因/);
+  assert.doesNotMatch(e['logs-events'].textContent,/constructor/);
+  assert.match(e['logs-events'].textContent,/2026-12-19 10:00:00 ✓ 启动成功/);
+  assert.match(e['logs-status'].textContent,/启动 1 条 · 诊断 4 条/);
+  // Module diagnostics: three CONFIG_DIAG plus one ERROR, all red, no WARN.
+  const spans=[...e['logs-errors'].querySelectorAll('span')];
+  assert.equal(spans.filter(s=>s.classList.contains('log-bad')).length,4);
+  assert.ok(!spans.some(s=>s.classList.contains('log-warn')));
+  // The time-stamped core WARN stays amber and only appears in core view.
+  e['logs-kind'].value='core'; await e['logs-kind'].fire('change');
+  assert.match(e['logs-errors'].textContent,/对端重置了连接/);
+  assert.ok(e['logs-errors'].querySelector('.log-warn'));
+  assert.ok(!e['logs-errors'].querySelector('.log-bad'));
 });
 
 test('rule mirror saves only its own settings and clears independently',async()=>{
@@ -1051,4 +1466,138 @@ test('home groups bind trusted sources with editable default filters',async()=>{
   assert.deepEqual(f.calls.bind.sources,['example']);
   assert.match(f.calls.bind.include,/回家/);
   assert.equal(f.calls.bind.exclude,'test');
+});
+
+test('top status notices copy on tap and keypress without touching textContent or hidden',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  const copied=[];
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:{writeText:async text=>copied.push(text)}});
+  // A saved whitelist leaves a non-empty top notice.
+  await e['select-visible'].fire('click');
+  await e['apps-save'].fire('click');
+  const before=e.message.textContent;
+  assert.ok(before);
+  for (const id of ['message','sub-message','home-message','logs-status'])
+    assert.equal(e[id].getAttribute('tabindex'),'0',id+' stays keyboard reachable');
+  const commands=f.commands.length, boxes=f.window.document.querySelectorAll('textarea').length;
+  e.message.dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  // Only the on-screen notice text is copied - no shell call, no draft text.
+  assert.deepEqual(copied,[before]);
+  assert.ok(e.message.classList.contains('copy-ok'));
+  assert.equal(e.message.textContent,before);
+  assert.equal(e.message.hidden,false);
+  // The keyboard path copies the same notice.
+  e.message.focus();
+  e.message.dispatchEvent(new f.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(copied,[before,before]);
+  // An emptied notice is not copyable and nothing else is disturbed.
+  e['clear-visible'].click();
+  assert.equal(e.message.textContent,'');
+  e.message.dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(copied.length,2);
+  assert.equal(f.commands.length,commands);
+  assert.equal(f.window.document.querySelectorAll('textarea').length,boxes);
+});
+
+test('copy failures fall back to a textarea, clean up, restore focus and report',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  await e['select-visible'].fire('click');
+  await e['apps-save'].fire('click');
+  const before=e.message.textContent, boxes=f.window.document.querySelectorAll('textarea').length;
+  // The WebView denies the async clipboard and offers no execCommand either.
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,
+    value:{writeText:async()=>{throw new Error('denied');}}});
+  e.message.dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(e.message.classList.contains('copy-fail'));
+  assert.equal(e.message.textContent,before);
+  assert.equal(f.window.document.querySelectorAll('textarea').length,boxes);  // the fallback textarea is gone
+  // An older WebView without the clipboard API but a working execCommand:
+  // the temporary textarea copies, is removed and focus returns to the field.
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:undefined});
+  let legacyText='';
+  Object.defineProperty(f.window.document,'execCommand',{configurable:true,value:command=>{
+    assert.equal(command,'copy');
+    legacyText=f.window.document.querySelector('textarea[aria-hidden="true"]').value;
+    return true;
+  }});
+  e.search.focus();
+  e.message.dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(legacyText,before);
+  assert.ok(e.message.classList.contains('copy-ok'));
+  assert.equal(f.window.document.querySelectorAll('textarea').length,boxes);
+  assert.equal(f.window.document.querySelector('textarea[aria-hidden="true"]'),null);
+  assert.equal(f.window.document.activeElement,e.search);
+});
+
+test('log entries copy segment by segment, each carrying its explanation',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  const copied=[];
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:{writeText:async text=>copied.push(text)}});
+  f.calls.logs='2026-12-19 10:00:00 try_fallback\n2026-12-19 10:00:01 fallback\nbuild.log · WARN · missing imported node file  ↳ 解释：缺少本地节点文件\ncore.log · ERROR · address already in use  ↳ 解释：端口已被占用';
+  await e['logs-tab'].fire('click');
+  const events=[...e['logs-events'].querySelectorAll('span')];
+  const errors=[...e['logs-errors'].querySelectorAll('span')];
+  assert.equal(events.length,2); assert.equal(errors.length,1);
+  // Tapping one startup entry copies just that entry, newest first.
+  events[0].dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  // Tapping a diagnostic entry copies it together with its explanation.
+  errors[0].dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(copied,[events[0].textContent,errors[0].textContent]);
+  assert.match(copied[0],/启动成功 · 默认模板 \+ 用户节点/);
+  assert.match(copied[1],/missing imported node file\n  ↳ 解释：缺少本地节点文件/);
+  // Feedback flags only the tapped entry, never the whole log.
+  assert.ok(events[0].classList.contains('copy-ok') && errors[0].classList.contains('copy-ok'));
+  assert.ok(!events[1].classList.contains('copy-ok'));
+  // The status line on top copies as its own segment too.
+  const status=e['logs-status'].textContent;
+  e['logs-status'].dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(copied.at(-1),status);
+});
+
+test('consecutive copy feedback clears on every entry; log entries copy by keyboard',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  const copied=[];
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:{writeText:async text=>copied.push(text)}});
+  f.calls.logs='2026-12-19 10:00:00 try_fallback\n2026-12-19 10:00:01 fallback\nbuild.log · WARN · missing imported node file  ↳ 解释：缺少本地节点文件';
+  await e['logs-tab'].fire('click');
+  const events=[...e['logs-events'].querySelectorAll('span')];
+  const errors=[...e['logs-errors'].querySelectorAll('span')];
+  assert.equal(events.length,2); assert.equal(errors.length,1);
+  // Two different entries tapped within the 1.6s window: both get flagged
+  // (each element owns its timer; the first tap never cancels the other's
+  // cleanup) and re-tapping the same element resets its own countdown.
+  events[0].dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  events[1].dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  events[0].dispatchEvent(new f.window.Event('click',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(events[0].classList.contains('copy-ok') && events[1].classList.contains('copy-ok'));
+  assert.deepEqual(copied,[events[0].textContent,events[1].textContent,events[0].textContent]);
+  // Every rendered log entry is keyboard reachable and copies on Enter/Space.
+  assert.ok([...events,...errors].every(span => span.getAttribute('tabindex')==='0'));
+  events[0].focus();
+  events[0].dispatchEvent(new f.window.KeyboardEvent('keydown',{key:' ',bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(copied.at(-1),events[0].textContent);
+  // After the window passes, no flag survives on any entry.
+  await new Promise(resolve=>setTimeout(resolve,1750));
+  for (const span of [...events,...errors])
+    assert.ok(!span.classList.contains('copy-ok') && !span.classList.contains('copy-fail'));
+  // The feedback CSS stays on theme variables that both themes define.
+  const css=fs.readFileSync(path.join(webroot,'style.css'),'utf8');
+  const [light,dark]=css.split('@media (prefers-color-scheme: dark)');
+  for (const block of [light,dark]) {
+    assert.ok(block.includes('--accent:') && block.includes('--danger:'));
+  }
+  for (const [selector,variable] of [['.copy-ok','--accent'],['.copy-fail','--danger']]) {
+    const at=css.indexOf(selector+'::after');
+    const rule=css.slice(at,css.indexOf('}',at));
+    assert.match(rule,new RegExp(`color: var\\(${variable}\\)`),selector+' uses the theme variable');
+  }
 });

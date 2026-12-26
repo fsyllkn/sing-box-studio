@@ -44,10 +44,12 @@ function buildSources() {
     whitelist = whitelist.replace(anchor, replacement);
   }
   let html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
-  html = html.replace('      <p id="fallback-hint"',
-    fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8') + '      <p id="fallback-hint"');
-  html = html.replace('      <label class="master">热点与 USB 共享代理',
-    fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8') + '      <label class="master">热点与 USB 共享代理');
+  // Mirrors the build: both widget sections land in front of the
+  // shared-networking section, after runtime status and the fallback hint.
+  const widgets = fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' +
+    fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n';
+  html = html.replace('      <div class="ovs"><label class="master">热点与 USB 共享代理',
+    widgets + '      <div class="ovs"><label class="master">热点与 USB 共享代理');
   return { whitelist, html };
 }
 

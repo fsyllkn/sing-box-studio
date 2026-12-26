@@ -1,8 +1,10 @@
-      <div class="toolbar"><h2>AI 出口联动</h2><button type="button" id="link-refresh" class="reload">刷新节点</button></div>
-      <div id="link-nodes" style="overflow-wrap:anywhere;white-space:pre-line"></div>
-      <p class="notice" id="link-status" role="status">正在读取分组…</p>
-      <div class="toolbar">
-        <button type="button" id="link-sync" class="primary" disabled>同步至 AI 节点</button>
-        <button type="button" id="link-restore" disabled>恢复原节点</button>
+      <div class="ovs">
+        <div class="toolbar"><h2>AI 出口联动</h2><button type="button" id="link-refresh" class="reload">刷新节点</button></div>
+        <div id="link-nodes"></div>
+        <p class="notice" id="link-status" role="status">正在读取分组…</p>
+        <div class="toolbar">
+          <button type="button" id="link-sync" class="primary" disabled>同步至 AI 节点</button>
+          <button type="button" id="link-restore" disabled>恢复原节点</button>
+        </div>
+        <p class="notice">仅一次性把主代理切换到 AI 当前节点，不自动跟随；AI 换节点后需再次同步。原选择保留供恢复。</p>
       </div>
-      <p class="notice">仅将主代理切换到 AI 当前节点，保留原选择供恢复。AI 换节点后需再次同步。</p>

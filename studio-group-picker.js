@@ -27,9 +27,26 @@
   // one right-side delay control: untested it offers 测延迟, a fresh value
   // (its own test or a group batch) shows the colored delay and re-tests on
   // click, and a failure keeps offering a clickable 重试.
+  // The title itself is chrome, zashboard's mobile group header in plain
+  // DOM: an explicit expand arrow (aria-expanded already drives it), a
+  // runtime type chip (Selector 手动 / URLTest 自动 / ...) beside the name
+  // and an independent delay preview inside the title - every group gets
+  // one colored dot per node in list order with the current node ringed,
+  // wrapping onto more lines instead of ever collapsing into a
+  // proportional bar. A large group caps at 48 dots plus a remaining
+  // count (the ringed current node always stays on screen), while the
+  // accessible tier-count description counts every member, displayed or
+  // not - and the expanded node list carries no delay legend at all. The
+  // preview only ever reads already-known data: no
+  // request, no timer; switches, single/batch tests and refreshes repaint
+  // it through populate(), and no data / a disabled card / zero matches /
+  // an invalidated page leave it cleared.
   window.createStudioGroupPicker = function (deps) {
     const context = deps.context, openApi = deps.openApi;
     const BLOCK = 'Policy Studio · 阻断', COMPATIBLE = 'Compatible', PAGE = 20;
+    const PREVIEW_DOTS = 48;   // a large group caps at this many dots; the rest is a count
+    const TYPE_LABEL = {Selector: '手动', URLTest: '自动', Fallback: '回退', LoadBalance: '负载均衡'};
+    const PROTOCOL_SHORT = {shadowsocks: 'SS', shadowsocksr: 'SSR', hysteria: 'HY', hysteria2: 'HY2', wireguard: 'WG'};
     const $ = id => document.getElementById(id);
     const own = (map, key) => !!map && typeof map === 'object' && Object.prototype.hasOwnProperty.call(map, key);
     const el = (tag, text, cls) => {
@@ -83,6 +100,42 @@
       return Number.isFinite(delay)
         ? (delay <= 200 ? 'fast' : delay < 400 ? 'mid' : delay < 800 ? 'slow' : 'high') : '';
     }
+    function tierOf(name) { return metaClass(name) || 'none'; }  // '' (no fresh delay) is the neutral tier
+    function tierCounts(members) {
+      const counts = {fast: 0, mid: 0, slow: 0, high: 0, none: 0, fail: 0};
+      for (const name of members) counts[tierOf(name)]++;
+      return counts;
+    }
+    function renderPreview(preview, entry, members) {
+      // The in-title delay preview, zashboard's ProxyPreview in plain DOM.
+      // It is a pure function of the cached dictionary - cleared (not
+      // faked) whenever there is nothing to show, never a new request.
+      preview.replaceChildren();
+      preview.removeAttribute('title');
+      preview.removeAttribute('aria-label');
+      if (!members || !members.length) return;
+      const now = typeof entry.now === 'string' ? entry.now : '';
+      const counts = tierCounts(members);  // the statistics count every member, displayed or not
+      const label = `延迟分布：快 ${counts.fast}、中 ${counts.mid}、慢 ${counts.slow}、高 ${counts.high}、未测 ${counts.none}、失败 ${counts.fail}`;
+      preview.title = label;                              // the accessible tier-count description
+      preview.setAttribute('aria-label', label);
+      const shown = members.slice(0, PREVIEW_DOTS);
+      if (members.length > shown.length && now && members.includes(now) && !shown.includes(now))
+        shown[shown.length - 1] = now;                    // over the cap the ringed current node never falls off screen
+      for (const name of shown) {
+        const delay = failed.has(name) ? '延迟测试失败'
+          : Number.isFinite(delayOf(name)) ? delayOf(name) + 'ms' : '未测';
+        const dot = el('i', null, 'studio-group-dot t-' + tierOf(name) + (name === now ? ' current' : ''));
+        dot.title = `${name} · ${delay}`;                // per-node readout: name plus value
+        preview.append(dot);
+      }
+      const rest = members.length - shown.length;
+      if (rest > 0) {
+        const more = el('span', '+' + rest, 'studio-group-rest');
+        more.title = `其余 ${rest} 个节点`;               // the capped remainder rides as a count
+        preview.append(more);
+      }
+    }
     const failed = new Set();  // node tags whose last delay test failed
     function remember(name, ms) {  // cache the fresh delay; defineProperty keeps "__proto__" own
       const entry = entryOf(name);
@@ -98,6 +151,15 @@
     function renderCard(card) {
       const tag = card.dataset.tag, view = viewOf(tag);
       const entry = entryOf(tag);
+      const members = entry ? membersOf(entry) : null;
+      const typeChip = card.querySelector('.studio-group-type');
+      if (typeChip) {  // the runtime type chip rides beside the name; the summary stays plain
+        const type = entry && typeof entry.type === 'string' && card.dataset.enabled !== 'false' ? entry.type : '';
+        if (type) { typeChip.textContent = TYPE_LABEL[type] || type; typeChip.title = type; typeChip.hidden = false; }
+        else typeChip.hidden = true;
+      }
+      const preview = card.querySelector('.studio-group-preview');
+      if (preview) renderPreview(preview, entry, card.dataset.enabled !== 'false' && members && members.length ? members : null);
       const summary = card.querySelector('.studio-group-summary');
       if (summary) {
         // The summary line is split into real elements: the count, the
@@ -111,13 +173,12 @@
         else if (!dict) parts([span(null, '未读取')]);
         else if (!entry) parts([span(null, '运行配置中无此组')]);
         else {
-          const members = membersOf(entry);
           if (!members) parts([span(null, entry.type || '无节点')]);
           else {
             const now = typeof entry.now === 'string' ? entry.now : '';
             const list = [span('sg-count', members.length + ' 个节点')];
             if (now === BLOCK) list.push(span(null, ' · '), span('sg-now', '已阻断'));  // the placeholder is never a usable current node
-            else if (now === COMPATIBLE) list.push(span(null, ' · '), span('sg-now', '无匹配 · 兼容直连（不走代理）'));
+            else if (now === COMPATIBLE) list.push(span(null, ' · '), span('sg-now sg-wrap', '无匹配 · 兼容直连（不走代理）'));
             else if (now) {
               list.push(span(null, ' · '), span('sg-now', '当前 ' + now), span(null, ' '));
               if (failed.has(now)) list.push(span('sg-delay fail', '延迟测试失败'));
@@ -138,7 +199,6 @@
       holder.replaceChildren();
       if (!dict) { holder.append(el('small', '分组数据未读取，请刷新。', 'studio-node-note')); return; }
       if (!entry) { holder.append(el('small', '运行配置中未找到该分组，不能切换。', 'studio-node-note')); return; }
-      const members = membersOf(entry);
       if (!members) { holder.append(el('small', '该分组没有可列出的节点，仅查看。', 'studio-node-note')); return; }
       if (!members.length) {
         // A Compatible current is the core's no-match fallback (compatible
@@ -149,6 +209,7 @@
       }
       const isSelector = entry.type === 'Selector' && Array.isArray(entry.all);
       const tools = el('div', null, 'studio-node-tools');
+      const count = el('small', null, 'studio-node-count');  // only the filtered subset: the title already carries the total
       const search = el('input', null, 'studio-node-search');
       search.type = 'search'; search.placeholder = '搜索节点'; search.value = view.query;
       const sort = el('button', view.sort ? '默认顺序' : '延迟优先', 'studio-node-sort'); sort.type = 'button';
@@ -161,6 +222,7 @@
         let names = members.filter(name => !query || name.toLowerCase().includes(query));
         if (view.sort) names = [...names].sort((a, b) => rank(a) - rank(b) || delayOf(a) - delayOf(b) || a.localeCompare(b));
         const shown = names.slice(0, view.limit);
+        count.textContent = query ? `筛选 ${names.length}/${members.length}` : '';  // the filtered count, only while filtering
         list.replaceChildren();
         for (const name of shown) list.append(nodeRow(entry, name, isSelector));
         more.replaceChildren();
@@ -177,11 +239,11 @@
         view.sort = !view.sort; sort.textContent = view.sort ? '默认顺序' : '延迟优先'; view.limit = PAGE; drawRows();
       });
       testAll.addEventListener('click', () => testGroup(card, tag, testAll, members));
-      tools.append(el('small', members.length + ' 个节点' + (isSelector ? '' : ' · 只读'), 'studio-node-count'), search);
+      tools.append(count, search);
       if (members.length > 1) tools.append(sort);
       tools.append(testAll);
       drawRows();
-      holder.append(tools, list, more);
+      holder.append(tools, list, more);  // no delay legend: the dot titles and the preview label carry the tiers
     }
     function nodeRow(entry, name, isSelector) {
       const current = entry.now === name;
@@ -209,7 +271,13 @@
       test.addEventListener('click', () => testNode(row, name, test));
       const foot = el('div', null, 'studio-node-foot');
       const type = entryOf(name)?.type;  // the node's own protocol, if the core reports one
-      if (typeof type === 'string' && type) foot.append(el('small', type, 'studio-node-protocol'));
+      if (typeof type === 'string' && type) {
+        // Long protocol names abbreviate (Shadowsocks→SS, Hysteria2→HY2,
+        // WireGuard→WG, ...); the full name stays one tap away in the title.
+        const chip = el('small', PROTOCOL_SHORT[type.toLowerCase()] || type, 'studio-node-protocol');
+        chip.title = type;
+        foot.append(chip);
+      }
       foot.append(test);
       row.append(head, foot);
       return row;
@@ -347,6 +415,18 @@
       const title = card.querySelector('.studio-group-title');
       if (!title || title.dataset.picker) return;  // a surviving card keeps its one handler
       title.dataset.picker = '1';
+      // One set of title chrome per card, rebuilt with the card: the
+      // explicit expand arrow (aria-expanded on the title drives it), the
+      // runtime type chip and the independent preview holder. Grid placement
+      // in style.css positions them; renderCard only repaints their content.
+      const arrow = el('span', '▸', 'studio-group-arrow');
+      arrow.setAttribute('aria-hidden', 'true');
+      title.prepend(arrow);
+      const typeChip = el('span', null, 'studio-group-type');
+      typeChip.hidden = true;  // nothing before the first confirmed read
+      const preview = el('div', null, 'studio-group-preview');
+      preview.setAttribute('role', 'img');  // the tier counts ride in its aria-label
+      title.append(typeChip, preview);
       title.addEventListener('click', () => {
         if (busy) return;
         const tag = card.dataset.tag;

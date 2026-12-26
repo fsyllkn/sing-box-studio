@@ -16,8 +16,12 @@ const count = points => points.trim() ? points.trim().split(' ').length : 0;
 // WebSocket so one deterministic step drives connect, frames and backoff.
 function fixture(panel = {port: 9090, secret: false}, options = {}) {
   const html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
-  const snippet = fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8');
-  const injected = html.replace('      <p id="fallback-hint"', snippet + '      <p id="fallback-hint"');
+  // Mirrors the build: both widget sections land in front of the
+  // shared-networking section; only the rate widget is driven here.
+  const widgets = fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' +
+    fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n';
+  const injected = html.replace('      <div class="ovs"><label class="master">热点与 USB 共享代理',
+    widgets + '      <div class="ovs"><label class="master">热点与 USB 共享代理');
   assert.notEqual(injected, html);
   const window = new Window({ settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true } });
   const document = window.document;

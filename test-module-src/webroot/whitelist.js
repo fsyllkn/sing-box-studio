@@ -33,7 +33,7 @@
   const subs = window.createSubscriptions(rootExec, scripts, setBusy, async () => {
     catalog = JSON.parse(await rpc('catalog',loadedTarget));
     studio.directoryChanged(catalog);
-  }, showMode);
+  }, showMode, () => { if (!switching) showStatus(); });
   let mirrorState, mirrorRead;
   const mirrorInput=$('mirror-prefix');
   const mirrorDirty=()=>!!mirrorState && mirrorInput.value!==mirrorState.prefix;
@@ -155,46 +155,170 @@
   function serviceRpc(op) {
     return rootExec('/system/bin/sh ' + core.shellQuote(scripts+'service-control.sh')+' '+core.shellQuote(op),['start','restart'].includes(op) ? 195000 : 30000);
   }
-  const events={try_user:'开始尝试用户模板',try_fallback:'回退：默认模板 + 用户节点',try_default:'回退：完整默认配置',
-    building:'构建中',starting:'启动核心',preparing:'修复规则缓存',running:'启动成功 · 用户配置',running_default_providers:'启动成功 · 用户模板 + 默认节点',
-    fallback:'启动成功 · 默认模板 + 用户节点',default:'启动成功 · 完整默认配置',setup:'初始化模式 · 代理分组已阻断',
-    error:'启动失败',exited:'核心退出',stopped:'已停止',readiness_timeout:'20 秒内未确认就绪',cgroup_error:'无法加入 cgroup',
-    invalid_primary:'主清单异常，尝试默认节点',blocked:'默认分组无可用节点，拒绝启动',launch_failed:'核心启动失败',repair_failed:'规则缓存修复失败',
-    build_failed_user:'用户模板构建失败',build_failed_fallback:'混合配置构建失败',build_failed_default:'默认配置构建失败',
-    nodes_user:'已选择用户节点',nodes_default:'已选择默认节点',nodes_setup:'双方节点为空'};
+  // Whitelisted, desensitized event vocabulary: label, kind (ok/bad/warn/info)
+  // and an optional safe-operation tip shown under failure lines. Raw watcher
+  // keys outside this map are never echoed back to the page.
+  const events={try_user:{t:'开始尝试用户模板',k:'info'},try_fallback:{t:'回退：默认模板 + 用户节点',k:'info'},
+    try_default:{t:'回退：完整默认配置',k:'info'},building:{t:'构建中',k:'info'},starting:{t:'启动核心',k:'info'},
+    preparing:{t:'修复规则缓存',k:'info'},running:{t:'启动成功 · 用户配置',k:'ok'},
+    running_default_providers:{t:'启动成功 · 用户模板 + 默认节点',k:'ok'},fallback:{t:'启动成功 · 默认模板 + 用户节点',k:'ok'},
+    default:{t:'启动成功 · 完整默认配置',k:'ok'},setup:{t:'初始化模式 · 代理分组已阻断',k:'warn',
+      a:'双方节点均为空。请切到「默认模板」，在「订阅」添加来源后重启核心。'},
+    error:{t:'启动失败',k:'bad',a:'查看下方错误摘要中的文件与行列，修正后点「重启 Sing-box 核心」。'},
+    exited:{t:'核心退出',k:'bad',a:'请查看下方错误摘要；频繁退出时检查节点文件与内核日志。'},
+    stopped:{t:'已停止',k:'info'},readiness_timeout:{t:'20 秒内未确认就绪',k:'bad',
+      a:'核心可能仍在启动，请回总览点「刷新状态」确认；长时间未就绪请重启核心。'},
+    cgroup_error:{t:'无法加入 cgroup',k:'bad',a:'核心无法进入独立 cgroup，请重启设备后再试；仍失败请携带日志反馈。'},
+    supervisor_cgroup_failed:{t:'守护进程无法进入独立 cgroup',k:'bad',
+      a:'守护进程未通过身份检查，已停止保护。请重启设备后再试；仍失败请携带日志反馈。'},
+    invalid_primary:{t:'主清单异常，尝试默认节点',k:'warn',a:'providers.json 无法使用，请到「订阅」检查主清单或改用订阅来源。'},
+    blocked:{t:'默认分组无可用节点，拒绝启动',k:'bad',a:'请切到「默认模板」，在「订阅」添加可用来源并保存，再重启核心。'},
+    launch_failed:{t:'核心启动失败',k:'bad',a:'常见为端口被占用或配置无法执行，请对照下方错误摘要处理。'},
+    repair_failed:{t:'规则缓存修复失败',k:'bad',a:'下次启动会自动重试；仍失败请重新读取配置后重启核心。'},
+    build_failed_user:{t:'用户模板构建失败',k:'bad',a:'下方错误摘要会指明文件与行列，修正用户配置后重启核心。'},
+    build_failed_fallback:{t:'混合配置构建失败',k:'bad',a:'请查看下方错误摘要，或在「订阅」检查用户节点来源。'},
+    build_failed_default:{t:'默认配置构建失败',k:'bad',a:'默认模板也构建失败，请按下方错误摘要修复基础配置。'},
+    nodes_user:{t:'已选择用户节点',k:'info'},nodes_default:{t:'已选择默认节点',k:'info'},
+    nodes_setup:{t:'双方节点为空',k:'warn',a:'代理分组已阻断，请先在默认模板配置兜底来源。'}};
+  const marks={ok:'✓',bad:'✕',warn:'⚠',info:'·'};
+  // service-control.sh CONFIG_DIAG vocabulary: the exact whitelisted template
+  // paths and parse reasons the backend may emit, mirrored so those already
+  // desensitized lines are all kept verbatim while anything else is dropped.
+  const configDiag=/^(?:(?:defaults\/)?config\/(?:subscriptions\/template\/)?(?:config|base|route|dns|groups|providers|home-network|policy|include-packages)\.json|生成配置（非原文件）)(?: 第\d+行第\d+列)? · (?:文件缺失或路径不安全|来源校验失败，请检查类型、路径、地址、启用状态及节点文件|重复的 JSON 键|键名后缺少冒号|缺少逗号或结束括号|结束括号前多了逗号|括号不匹配|键名必须使用双引号|字符串缺少结束引号|非法转义|字符串含未转义控制字符|缺少值或值格式错误|根元素后存在多余内容|文件为空或内容未结束|根元素必须是数组|根元素必须是对象|嵌套过深|字段类型错误|核心不支持该字段|标签重复或为空)$/;
   let logData;
+  // Each rendered line is one span carrying a severity class, so the service
+  // event stream and the error/warn diagnostics stay visually distinct in
+  // both themes; only already-desensitized server text is ever displayed.
+  function paintLog(pre, entries, emptyText, gap='\n') {
+    if (!entries.length) { pre.textContent=emptyText; return; }
+    pre.replaceChildren();
+    for (let i=0;i<entries.length;i++) {
+      if (i) pre.append(document.createTextNode(gap));
+      pre.append(entries[i]);
+    }
+  }
   function renderLogs() {
     const coreView=$('logs-kind').value==='core';
     $('logs-panel').classList.toggle('core-view',coreView);
-    $('logs-events').hidden=coreView;
+    for (const id of ['logs-events','logs-events-heading','logs-events-note']) $(id).hidden=coreView;
     $('logs-heading').textContent=coreView?'内核错误与警告':'错误与警告';
-    $('logs-note').textContent=coreView?'core.log 最近 64 KiB 的脱敏原文片段与解释。核心日志关闭或另存时可能缺少信息。':'各文件最近 64 KiB 的脱敏原文片段与解释，可能包含此前启动记录。';
+    $('logs-note').textContent=coreView?'core.log 最近 64 KiB 的脱敏摘要与解释。核心日志关闭或另存时可能缺少信息。'
+      :'各文件最近 64 KiB 的脱敏诊断与解释，可能包含此前启动记录。';
     if (!logData) return;
-    const {history,errors,kernel,time}=logData;
-    $('logs-events').textContent=history || '暂无启动记录';
-    $('logs-errors').textContent=(coreView?kernel:errors) || '暂无可识别的错误或警告';
-    $('logs-status').textContent=(coreView?'':'最新在前 · 最多 100 条 · ')+'更新于 '+time;
+    const {history,errors,kernel,counts,latest,time}=logData;
+    paintLog($('logs-events'),history,'暂无启动记录 · 在总览开启或重启服务后，这里按时间列出每次尝试与回退。');
+    paintLog($('logs-errors'),coreView?kernel:errors,
+      coreView?'暂无内核错误或警告 · 核心日志被关闭或另存到其他文件时，可能没有记录。'
+        :'暂无可识别的错误或警告 · 构建或启动失败时，这里会列出文件、行列与解释。','\n\n');
+    $('logs-status').textContent=coreView
+      ?`已载入内核记录 ${counts.kernel} 条 · 更新于 ${time}`
+      :`最新在前 · 启动 ${counts.events} 条 · 诊断 ${counts.errors} 条 · 最近记录 ${latest||'—'} · 更新于 ${time}`;
   }
   $('logs-kind').onchange=renderLogs;
   async function showLogs() {
     if ($('logs-refresh').disabled) return;
     $('logs-refresh').disabled=true;
-    $('logs-status').textContent='正在读取…';
+    $('logs-status').textContent='正在读取日志…';
     try {
       const history=[], errors=[], kernel=[];
       for (const line of (await serviceRpc('logs')).trim().split('\n')) {
-        const [date,time,key]=line.split(' ');
-        const diagnostic=line.replace('  ↳ 解释：','\n  ↳ 解释：');
-        if (Object.hasOwn(events,key)) history.push(date+' '+time+'  '+events[key]);
-        else if (line.startsWith('core.log · ')) kernel.push(diagnostic.slice('core.log · '.length));
-        else if (line) errors.push(diagnostic);
+        const watched=/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (\S+)$/.exec(line);
+        if (watched) {
+          // Own properties only: a key like "constructor" must never resolve.
+          if (Object.hasOwn(events,watched[2])) history.push({stamp:watched[1],event:events[watched[2]]});
+          continue;
+        }
+        // CONFIG_DIAG lines carry no log prefix and no explanation marker;
+        // the backend whitelist above already fully desensitized them.
+        if (configDiag.test(line)) {
+          const span=document.createElement('span');
+          span.className='log-bad copyable';
+          span.tabIndex=0;
+          span.textContent=line;
+          errors.push(span);
+          continue;
+        }
+        const diagnostic=/^(watcher|build|fallback-build|default-build|rule-prepare|error|core)\.log · /.exec(line);
+        if (diagnostic && line.includes('  ↳ 解释：')) {
+          const rest=line.slice(diagnostic[0].length).replace('  ↳ 解释：','\n  ↳ 解释：');
+          const severe=/^(?:\d{4}-\d{2}-\d{2} [\d:.]+ )?(ERROR|WARN|FATAL|PANIC)(?:\[[^\]]*\])? · /.exec(rest);
+          const span=document.createElement('span');
+          span.className=(severe && severe[1]!=='WARN' ? 'log-bad' : 'log-warn')+' copyable';
+          span.tabIndex=0;
+          span.textContent=rest;
+          (diagnostic[1]==='core'?kernel:errors).push(span);
+        }
+        // Any other line shape is dropped instead of echoed back.
       }
-      logData={history:history.reverse().join('\n'), errors:errors.join('\n\n'), kernel:kernel.join('\n\n'), time:new Date().toLocaleTimeString()};
+      history.reverse();
+      logData={history:history.map(e=>{
+        const span=document.createElement('span');
+        span.className='log-'+e.event.k+' copyable';
+        span.tabIndex=0;
+        span.textContent=`${e.stamp} ${marks[e.event.k]} ${e.event.t}`+(e.event.a?`\n  ↳ 建议：${e.event.a}`:'');
+        return span;
+      }),errors,kernel,counts:{events:history.length,errors:errors.length,kernel:kernel.length},
+        latest:history[0]?.stamp,time:new Date().toLocaleTimeString()};
       renderLogs();
     } catch (_) { $('logs-status').textContent='日志读取失败，请刷新重试。'; }
     finally { $('logs-refresh').disabled=false; }
   }
   $('logs-refresh').onclick=showLogs;
+  // One-tap copy: the top status notices and every rendered log entry copy
+  // exactly the desensitized text already on screen - no request, no
+  // storage. Long-press text selection and keyboard focus stay available,
+  // and the original textContent and hidden state are never modified.
+  const copyPick='#message,#sub-message,#home-message,#logs-status,.copyable';
+  // One feedback timer per element: re-tapping the same element resets its
+  // own countdown, so flags on other entries never linger past 1.6s.
+  const copyTimers=new WeakMap();
+  function copyFlash(el,ok) {
+    el.classList.remove('copy-ok','copy-fail');
+    el.classList.add(ok?'copy-ok':'copy-fail');
+    clearTimeout(copyTimers.get(el));
+    copyTimers.set(el,setTimeout(() => { el.classList.remove('copy-ok','copy-fail'); copyTimers.delete(el); },1600));
+  }
+  async function copyText(el) {
+    const text=el.textContent;
+    if (!text.trim()) return;
+    let ok=false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText==='function') {
+      try { await navigator.clipboard.writeText(text); ok=true; }
+      catch (_) { ok=false; }
+    }
+    if (!ok) {
+      // WebViews without the async clipboard API (or without the grant):
+      // copy through a temporary off-screen textarea, then clean it up and
+      // hand focus back to whatever the reader was doing.
+      const active=document.activeElement;
+      const box=document.createElement('textarea');
+      box.value=text;
+      box.setAttribute('aria-hidden','true');
+      box.style.cssText='position:fixed;left:-9999px;top:0';
+      document.body.append(box);
+      box.select();
+      try { ok=typeof document.execCommand==='function' && document.execCommand('copy'); }
+      catch (_) { ok=false; }
+      box.remove();
+      if (active && typeof active.focus==='function') active.focus();
+    }
+    copyFlash(el,ok);
+  }
+  // A live text selection (long-press) always wins over the copy tap.
+  const copyTarget=event => {
+    const el=event.target && event.target.closest ? event.target.closest(copyPick) : null;
+    if (!el || !el.textContent.trim()) return null;
+    const selection=window.getSelection();
+    return selection && !selection.isCollapsed && selection.anchorNode && el.contains(selection.anchorNode) ? null : el;
+  };
+  document.addEventListener('click',event => { const el=copyTarget(event); if (el) copyText(el); });
+  document.addEventListener('keydown',event => {
+    if (event.key!=='Enter' && event.key!==' ' && event.key!=='Spacebar') return;
+    const el=copyTarget(event);
+    if (!el) return;
+    event.preventDefault();
+    copyText(el);
+  });
   function syncSwitch() {
     serviceSwitch.checked = ['on','recovering','stopping'].includes(serviceState) && serviceSwitch.getAttribute('aria-busy')!=='true';
     serviceSwitch.disabled = busy || switching || !['on','off','recovering'].includes(serviceState);
@@ -227,6 +351,21 @@
       if (state==='on' && fields.includes('selected=complete') && !fields.includes('source=complete')) $('runtime').textContent+='\n完整配置未在运行，若已重启请查看日志。';
       const source=fields.map(f=>/^source=(web|primary):(\d+)$/.exec(f)).find(Boolean);
       if (state==='on' && source) $('runtime').textContent+='\n节点来源：'+(source[1]==='web'?'订阅页':'自定义清单')+' · 已加载 '+source[2]+' 个';
+      // The subscriptions title leads with the effective providers. The tier
+      // words name the template/node mix, the parenthetical the source and
+      // count - both strictly from fields this same reply already carried,
+      // never inferred, so a missing field states nothing it cannot prove.
+      let live;
+      if (fields.includes('source=complete')) live='完整配置 · 不与散装配置和订阅叠加';
+      else if (state!=='on') live={off:'核心已停止，无生效来源',blocked:'服务被阻断，无生效来源',
+        recovering:'守护进程恢复中，生效来源待确认',stopping:'正在停止，无生效来源'}[state]||'状态未确认，请刷新';
+      else if (status==='setup') live='初始化模式 · 代理分组已阻断，无生效来源';
+      else {
+        const tier={running:'用户模板 · 用户节点',running_default_providers:'用户模板 · 默认节点兜底',
+          fallback:'默认模板 · 用户节点',default:'默认模板 · 默认节点'}[status]||labels[status]||'状态未确认';
+        live=tier+(source?`（${source[1]==='web'?'订阅页导入':'providers.json'} ${source[2]} 个）`:'');
+      }
+      $('sub-live').textContent='当前生效的 Providers：'+live;
       if ([build, launch, repair].every(n => /^\d+$/.test(n))) {
         $('runtime').textContent += ` · 构建与检查 ${(build/10).toFixed(1)} 秒 · 启动 ${(launch/10).toFixed(1)} 秒` + (Number(repair) ? ` · 修复 ${(repair/10).toFixed(1)} 秒` : '');
       }
@@ -234,6 +373,9 @@
       if (request !== statusRequest) return;
       $('fallback-hint').hidden = true;
       serviceState = 'unknown'; $('runtime').textContent = '服务状态读取失败，请刷新状态。';
+      // A failed state read leaves the effective providers unknown - never
+      // a guess and never the previous line.
+      $('sub-live').textContent = '当前生效的 Providers：未知 · 状态读取失败，请刷新。';
     }
     syncSwitch();
   }
@@ -296,7 +438,12 @@
     syncShared();
   }
   function updateControls() {
-    const counts = {apps:visible.length === apps.length ? '应用白名单' : `筛选结果 ${visible.length} 项`,
+    // The count line states the scope of the bulk buttons: they act on every
+    // matched result, painted or not; the flowing-light strip marks an active
+    // search or category so the two never read as "all apps".
+    const filtered = visible.length !== apps.length;
+    const counts = {apps: changes.size ? `已选 ${selected.size} / ${apps.length} · 未保存 ${changes.size} 项`
+      : filtered ? `匹配 ${visible.length} 项 · 已选 ${selected.size}` : `已选 ${selected.size} / ${apps.length}`,
       rules:`${studio.policy.rules.length} 条规则`, groups:`${studio.policy.groups.length} 个自定义分组`};
     for (const id of Object.keys(counts)) {
       if (id !== 'apps' && !studio.policy.enabled) counts[id]+=' · 自定义策略已关闭';
@@ -306,13 +453,15 @@
       $(id+'-dirty').hidden = !pending && !(id==='rules' && mirrorDirty());
       const count = $(id === 'apps' ? 'count' : id+'-count');
       count.className = pending ? 'pending' : '';
-      count.textContent = revision ? counts[id]+(pending ? ' · 未保存' : '') : '未载入';
+      count.textContent = revision ? (id === 'apps' ? counts[id] : counts[id]+(pending ? ' · 未保存' : '')) : '未载入';
     }
     for (const id of ['policy-enabled','add-rule','add-group']) $(id).disabled = busy || !revision;
     $('preview').disabled = busy || !revision || (!catalog?.builtins?.length && !studio.policy.groups.some(g => g.enabled));
     $('history').disabled = busy;
     $('select-visible').disabled = $('clear-visible').disabled = busy || !revision || !visible.length;
-    $('visible-count').textContent = revision ? `已勾选 ${selected.size} / ${apps.length}` : '未载入';
+    $('visible-count').textContent = !revision ? '未载入'
+      : filtered ? `匹配 ${visible.length} 项 · 已选 ${selected.size} / ${apps.length}` : `已选 ${selected.size} / ${apps.length}`;
+    $('apps-bulk').classList.toggle('filtered', revision && filtered);
   }
   function choose(name, value) {
     if (value) selected.add(name); else selected.delete(name);
@@ -369,10 +518,18 @@
   function filterApps(resetScroll = true) {
     searchPending = false;
     const query = $('search').value, filter = $('filter').value;
+    const narrowed = query.trim() !== '' || filter !== 'all';
     visible = !query && filter === 'all' ? apps : apps.filter(core.predicate(query, filter, selected));
     list.style.height = `${visible.length * rowHeight}px`;
     if (resetScroll) scroll.scrollTop = 0;
-    $('empty').hidden = !revision || visible.length !== 0;
+    // Empty state: distinguish "no match" (offer a local reset) from "no apps".
+    const empty = revision && visible.length === 0;
+    $('empty').hidden = !empty;
+    if (empty) {
+      $('empty-title').textContent = narrowed ? '没有匹配的应用' : '应用列表为空';
+      $('empty-hint').textContent = narrowed ? '请更换关键词或分类，或清除搜索与分类查看全部。' : '未发现可显示的应用；配置中保留的包名也会列在这里。';
+      $('reset-filters').hidden = !narrowed;
+    }
     paintRows(); updateControls();
   }
   function schedulePaint() {
@@ -523,6 +680,12 @@
   };
   $('search').addEventListener('input', () => { searchPending = true; schedulePaint(); });
   $('filter').addEventListener('change', () => filterApps());
+  // Local-only reset: clears the search and category without any shell call.
+  $('reset-filters').addEventListener('click', () => {
+    if (busy) return;
+    $('search').value = ''; $('filter').value = 'all';
+    filterApps();
+  });
   scroll.addEventListener('scroll', schedulePaint, { passive: true });
   window.addEventListener('resize', schedulePaint);
   window.addEventListener('pageshow', event => { if (event.persisted && !switching) showStatus(); });
@@ -580,7 +743,7 @@
       $('overview-help').hidden = page !== 'overview';
       if (page === 'overview' && !switching) { showStatus(); loadShared(); }
       if (revision || paused(page)) message('');
-      if (page==='subscriptions') subs.open();
+      if (page==='subscriptions') { subs.open(); if (!switching) showStatus(); }
       if (page === 'apps') paintRows();
       if (page === 'groups') studio.renderGroups();
       if (direction) {

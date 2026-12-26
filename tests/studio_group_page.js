@@ -35,7 +35,7 @@ const PANEL = 9099;
 const dict = {
   '🚀主组': {type: 'Selector', now: 'old*', all: ['old*', 'AI "x" / 新', '🈯斜杠/名称 🎉', 'Policy Studio · 阻断', 'Compatible']},
   'old*': {name: 'old*', type: 'Shadowsocks', history: [{time: 1, delay: 400}]},
-  'AI "x" / 新': {name: 'AI "x" / 新', type: 'VLESS', history: [{time: 1, delay: 99}]},
+  'AI "x" / 新': {name: 'AI "x" / 新', type: 'WireGuard', history: [{time: 1, delay: 99}]},
   '🈯斜杠/名称 🎉': {name: '🈯斜杠/名称 🎉', history: []},
   'Policy Studio · 阻断': {name: 'Policy Studio · 阻断', history: []},
   'Compatible': {type: 'Direct', name: 'Compatible', history: []},
@@ -43,6 +43,33 @@ const dict = {
   '🤖AI': {type: 'URLTest', now: 'old*', all: ['old*', 'AI "x" / 新']},
   'direct': {type: 'Direct'},
 };
+// Two extra selector groups pin the preview cap: 边界组 has exactly
+// 10 members (a row of dots, still in order), 大组 has 60 - 48 dots plus
+// a remaining count. 大组: its current node 节点03 sits inside the cap, and
+// nodes 节点01..04 carry one delay per tier pair (fast/mid/slow/high).
+// 超大组 has 60 members with its current node 节点59 beyond the cap: the
+// ringed current node must still be on screen.
+const bigNames = [], edgeNames = [], hugeNames = [];
+for (let i = 1; i <= 60; i++) {
+  const name = `节点${String(i).padStart(2, '0')}`;
+  const delay = i <= 2 ? 100 : i <= 4 ? 300 : i <= 6 ? 500 : i <= 8 ? 900 : 0;
+  dict[name] = delay ? {name, type: i % 2 ? 'Shadowsocks' : 'Hysteria2', history: [{time: 1, delay}]}
+    : {name, type: 'Hysteria2', history: []};
+  bigNames.push(name);
+}
+for (let i = 1; i <= 10; i++) {
+  const name = `边界${i}`;
+  dict[name] = {name, type: 'WireGuard', history: []};
+  edgeNames.push(name);
+}
+for (let i = 1; i <= 60; i++) {
+  const name = `超大${String(i).padStart(2, '0')}`;
+  dict[name] = {name, type: 'WireGuard', history: []};
+  hugeNames.push(name);
+}
+dict['大组'] = {type: 'Selector', now: '节点03', all: bigNames};
+dict['边界组'] = {type: 'Selector', now: '边界5', all: edgeNames};
+dict['超大组'] = {type: 'Selector', now: '超大59', all: hugeNames};
 const revision = 'a'.repeat(64);
 const requests = [];   // [method, url, body] - every panel call, for the PUT audit
 const puts = () => requests.filter(r => r[0] === 'PUT');
@@ -119,7 +146,10 @@ window.ksu = {
         : JSON.stringify({revision, packages: [], policy: {version: 1, enabled: true, apps: [], rules: [], groups: [
           {id: 'g1', type: 'selector', name: '🚀主组', enabled: true, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['东京'], exclude: []}},
           {id: 'g2', type: 'selector', name: '备份组', enabled: false, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['备用'], exclude: []}},
-          {id: 'g3', type: 'selector', name: '无匹配组', enabled: true, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['不存在的关键词'], exclude: []}}]}});
+          {id: 'g3', type: 'selector', name: '无匹配组', enabled: true, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['不存在的关键词'], exclude: []}},
+          {id: 'g4', type: 'selector', name: '边界组', enabled: true, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['边界'], exclude: []}},
+          {id: 'g5', type: 'selector', name: '大组', enabled: true, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['节点'], exclude: []}},
+          {id: 'g6', type: 'selector', name: '超大组', enabled: true, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['超大'], exclude: []}}]}});
     } else { errno = 1; error = 'unexpected: ' + command; }
     queueMicrotask(() => window[callback](errno, output, error));
   },
@@ -185,7 +215,7 @@ window.confirm = () => true;
   const sgParts = tag => [...cardOf(tag).querySelectorAll('.studio-group-summary > span')];
 
   check('build injected the proxy bar into the groups panel', !!el('proxy-refresh') && !!el('proxy-status'));
-  await waitFor(() => el('groups-count').textContent.includes('3 个自定义分组'), 'page booted and the policy loaded');
+  await waitFor(() => el('groups-count').textContent.includes('6 个自定义分组'), 'page booted and the policy loaded');
 
   // --- package DOM order: the nav swaps groups ahead of apps; builtins sit above the custom list ---
   const navOrder = [...document.querySelectorAll('nav button')].map(b => b.id).join(',');
@@ -206,6 +236,65 @@ window.confirm = () => true;
   await waitFor(() => summary('🚀主组') === '3 个节点 · 当前 old* 400ms', 'page entry auto-reads the panel once');
   check('only one proxies read so far (no timer)', reads().length === 1, reads().length + ' reads');
   check('the root bridge stayed unused without a secret', !requests.some(r => r[1].includes('studio-proxies.sh')));
+
+  // --- title chrome: explicit arrow, runtime type chip, independent preview ---
+  const titleOf = tag => cardOf(tag)?.querySelector('.studio-group-title');
+  const previewOf = tag => cardOf(tag)?.querySelector('.studio-group-preview');
+  const dotsOf = tag => [...(previewOf(tag)?.querySelectorAll('.studio-group-dot') || [])];
+  const restOf = tag => previewOf(tag)?.querySelector('.studio-group-rest') || null;
+  check('every title carries exactly one explicit expand arrow, aria-hidden from readers',
+    cardOf('🚀主组').querySelectorAll('.studio-group-arrow').length === 1
+      && cardOf('🚀主组').querySelector('.studio-group-arrow').getAttribute('aria-hidden') === 'true');
+  check('the runtime type chip labels a Selector as 手动 with the full type as title',
+    cardOf('🚀主组').querySelector('.studio-group-type')?.textContent === '手动'
+      && cardOf('🚀主组').querySelector('.studio-group-type').title === 'Selector'
+      && cardOf('🚀主组').querySelector('.studio-group-type').hidden === false);
+  check('the URLTest chip labels 自动', cardOf('🤖AI').querySelector('.studio-group-type')?.textContent === '自动');
+  check('every group previews one ordered dot per node, never a proportional bar',
+    dotsOf('🚀主组').length === 3 && dotsOf('边界组').length === 10
+      && !previewOf('大组').querySelector('.studio-group-bar')
+      && !previewOf('大组').querySelector('.studio-group-seg'),
+    dotsOf('🚀主组').length + ' + ' + dotsOf('边界组').length + ' dots');
+  check('dot tiers follow the same thresholds and only the current node is ringed',
+    dotsOf('🚀主组')[0].classList.contains('t-slow') && dotsOf('🚀主组')[0].classList.contains('current')
+      && dotsOf('🚀主组')[1].classList.contains('t-fast') && !dotsOf('🚀主组')[1].classList.contains('current')
+      && dotsOf('🚀主组')[2].classList.contains('t-none')
+      && dotsOf('🤖AI')[0].classList.contains('current'),
+    dotsOf('🚀主组').map(d => d.className).join('|'));
+  check('a dot carries its node name and value as the title',
+    dotsOf('🚀主组')[0].title === 'old* · 400ms' && dotsOf('🚀主组')[2].title === '🈯斜杠/名称 🎉 · 未测');
+  check('untested nodes stay neutral gray dots', dotsOf('边界组').every(d => d.classList.contains('t-none')));
+  check('a large group caps at 48 dots in original order plus a remaining count',
+    dotsOf('大组').length === 48 && dotsOf('大组')[0].title.startsWith('节点01 · ')
+      && dotsOf('大组')[47].title.startsWith('节点48 · ') && !!restOf('大组') && !restOf('边界组')
+      && restOf('大组').textContent === '+12' && restOf('大组').title === '其余 12 个节点',
+    dotsOf('大组').length + ' dots, rest: ' + (restOf('大组')?.textContent || 'none'));
+  check('over the cap the ringed current node still stays on screen',
+    dotsOf('大组').some(d => d.classList.contains('current') && d.title.startsWith('节点03 · '))
+      && dotsOf('超大组').length === 48 && restOf('超大组').textContent === '+12'
+      && dotsOf('超大组')[47].classList.contains('current') && dotsOf('超大组')[47].title === '超大59 · 未测',
+    dotsOf('超大组').map(d => d.className + '@' + d.title).slice(-2).join(' '));
+  check('the preview carries an accessible tier-count description of every member',
+    previewOf('大组').getAttribute('aria-label') === '延迟分布：快 2、中 2、慢 2、高 2、未测 52、失败 0'
+      && previewOf('大组').title === '延迟分布：快 2、中 2、慢 2、高 2、未测 52、失败 0'
+      && previewOf('超大组').getAttribute('aria-label') === '延迟分布：快 0、中 0、慢 0、高 0、未测 60、失败 0');
+  check('disabled, zero-match and unread cards show no preview at all',
+    previewOf('备份组').childElementCount === 0 && previewOf('无匹配组').childElementCount === 0
+      && !previewOf('备份组').hasAttribute('aria-label'),
+    previewOf('备份组').childElementCount + '/' + previewOf('无匹配组').childElementCount);
+  // --- the built stylesheet: tier colors, wrapping dots, no bar or legend left ---
+  const css = fs.readFileSync(path.join(webroot, 'style.css'), 'utf8');
+  const darkAt = css.indexOf('@media (prefers-color-scheme: dark)');
+  check('the built css keeps the second tier light #B99400 and dark #FFD43B, slow #f5a742 unchanged',
+    /--delay-mid:\s*#B99400/i.test(css.slice(0, darkAt))
+      && /--delay-mid:\s*#FFD43B/i.test(css.slice(darkAt))
+      && /--delay-slow:\s*#f5a742/i.test(css.slice(0, darkAt))
+      && /--delay-slow:\s*#f5a742/i.test(css.slice(darkAt)),
+    (css.match(/--delay-(mid|slow):[^;]+;/g) || []).join(' '));
+  check('the built css wraps the preview dots and carries no bar or legend rules',
+    /\.studio-group-preview\s*\{[^}]*flex-wrap:\s*wrap/.test(css)
+      && !css.includes('.studio-group-bar') && !css.includes('.studio-group-seg')
+      && !css.includes('.studio-node-legend') && /\.studio-group-rest\s*\{[^}]*white-space:\s*nowrap/.test(css));
   const g1 = cardOf('🚀主组');
   g1.querySelector('.studio-group-toggle').click();
   await waitFor(() => !g1.querySelector('.studio-group-body').hidden, 'the edit collapse entry still expands the detail');
@@ -233,6 +322,9 @@ window.confirm = () => true;
   await waitFor(() => !holder('无匹配组').hidden, 'the no-match group opens');
   check('compatible fallback is not a node and is not counted',
     summary('无匹配组') === '0 个节点 · 无匹配 · 兼容直连（不走代理）', summary('无匹配组'));
+  check('the compatible warning keeps its full text in a span that may wrap',
+    sgParts('无匹配组').some(s => s.classList.contains('sg-now') && s.classList.contains('sg-wrap')
+      && s.textContent === '无匹配 · 兼容直连（不走代理）'));
   check('the no-match group explains compatible direct instead of claiming unmatched',
     holder('无匹配组').textContent.includes('兼容直连')
     && !holder('无匹配组').textContent.includes('该分组没有可列出的节点，仅查看。'));
@@ -251,6 +343,8 @@ window.confirm = () => true;
     && puts()[0][1] === `http://127.0.0.1:${PANEL}/proxies/` + encodeURIComponent('🚀主组')
     && puts()[0][2] === JSON.stringify({name: 'AI "x" / 新'}), JSON.stringify(puts()));
   check('the draft stayed clean after switching', el('groups-dirty').hidden);
+  check('the preview ring followed the switched current node',
+    dotsOf('🚀主组')[1].classList.contains('current') && !dotsOf('🚀主组')[0].classList.contains('current'));
 
   // --- delay tests never write ---
   const nodeCardOf = name => [...cardOf('🚀主组').querySelectorAll('.studio-node')].find(r => r.dataset.name === name);
@@ -273,10 +367,20 @@ window.confirm = () => true;
   await waitFor(() => testBtnOf('old*').textContent === '193ms', 'a single-node test shows its delay');
   check('the fresh 193ms paints green in the fast tier',
     testBtnOf('old*').classList.contains('fast'), testBtnOf('old*').className);
+  check('a single-node test repaints its preview dot in place',
+    dotsOf('🚀主组')[0].classList.contains('t-fast') && !dotsOf('🚀主组')[0].classList.contains('t-slow'),
+    dotsOf('🚀主组')[0].className);
   cardOf('🚀主组').querySelector('.studio-group-test').click();
   await waitFor(() => el('proxy-status').textContent.includes('本组延迟测试完成'), 'the whole-group test reports');
   check('delay tests issued zero PUTs', puts().length === 1,
     requests.filter(r => r[0] !== 'PUT' && r[1].includes('delay')).length + ' delay calls');
+  check('the batch repainted every dot tier without a single new read',
+    dotsOf('🚀主组')[0].classList.contains('t-fast') && dotsOf('🚀主组')[1].classList.contains('t-fail')
+      && dotsOf('🚀主组')[2].classList.contains('t-mid') && reads().length === 2,
+    dotsOf('🚀主组').map(d => d.className).join('|') + ' | ' + reads().length + ' reads');
+  check('the accessible tier counts follow the batch results',
+    previewOf('🚀主组').getAttribute('aria-label') === '延迟分布：快 1、中 1、慢 0、高 0、未测 0、失败 1',
+    previewOf('🚀主组').getAttribute('aria-label'));
   check('a node missing from the batch keeps a clickable 重试 on the same control',
     testBtnOf('AI "x" / 新').textContent === '重试'
       && testBtnOf('AI "x" / 新').classList.contains('fail')
@@ -317,14 +421,25 @@ window.confirm = () => true;
   testBtnOf('old*').click();
   await waitFor(() => testBtnOf('old*').textContent === '193ms', 'the boundary sweep restores the 193ms readout');
 
-  // --- search and sort ---
+  // --- search and sort: no duplicated count, filtered count, no legend ---
   const search = cardOf('🚀主组').querySelector('.studio-node-search');
+  const toolsCount = cardOf('🚀主组').querySelector('.studio-node-count');
+  check('the expanded tools no longer duplicate the title count', toolsCount.textContent === '',
+    JSON.stringify(toolsCount.textContent));
+  check('the expanded group carries no delay legend at all',
+    !cardOf('🚀主组').querySelector('.studio-node-legend')
+      && !holder('🚀主组').textContent.includes('≤200ms'),
+    [...holder('🚀主组').children].map(c => c.className).join('|'));
   search.value = '斜杠';
   search.dispatchEvent(new window.Event('input'));
   await waitFor(() => rows().length === 1 && rows()[0] === '🈯斜杠/名称 🎉', 'search filters the node list');
+  check('an active search shows the filtered count', toolsCount.textContent === '筛选 1/3',
+    toolsCount.textContent);
   search.value = '';
   search.dispatchEvent(new window.Event('input'));
   await waitFor(() => rows().length === 3, 'clearing the search restores the list');
+  check('clearing the search clears the filtered count', toolsCount.textContent === '',
+    JSON.stringify(toolsCount.textContent));
   cardOf('🚀主组').querySelector('.studio-node-sort').click();
   await waitFor(() => rows().join(',') === 'old*,🈯斜杠/名称 🎉,AI "x" / 新', 'sorting by delay ranks tested, then failed nodes');
 
@@ -344,7 +459,22 @@ window.confirm = () => true;
   // --- leaving the page invalidates in-flight operations ---
   stateAnswer = `on running 28 15 10 0 panel=${PANEL}\n`;
   el('proxy-refresh').click();   // a good refresh restores the node list first
-  await waitFor(() => rows().length === 3, 'a healthy refresh restores the node list');
+  await waitFor(() => reads().length === 3 && el('proxy-status').textContent.includes('已更新'),
+    'the first good refresh reads the panel again');
+  el('proxy-refresh').click();   // a repeated refresh reads once more, never a timer
+  await waitFor(() => reads().length === 4 && rows().length === 3, 'a repeated refresh reads exactly once more');
+  check('repeated refreshes never stack the title chrome or the preview dots',
+    cardOf('🚀主组').querySelectorAll('.studio-group-arrow').length === 1
+      && cardOf('🚀主组').querySelectorAll('.studio-group-type').length === 1
+      && cardOf('🚀主组').querySelectorAll('.studio-group-preview').length === 1
+      && dotsOf('🚀主组').length === 3 && titleOf('🚀主组').children.length === 5,
+    cardOf('🚀主组').querySelectorAll('.studio-group-arrow').length + ' arrows, '
+      + dotsOf('🚀主组').length + ' dots');
+  check('the refreshed preview follows the fresh dictionary',
+    dotsOf('🚀主组')[0].classList.contains('t-fast') && dotsOf('🚀主组')[1].classList.contains('t-fast')
+      && dotsOf('🚀主组')[2].classList.contains('t-mid') && dotsOf('大组').length === 48
+      && restOf('大组').textContent === '+12',
+    dotsOf('🚀主组').map(d => d.className).join('|'));
   stateDelay = 25;
   [...cardOf('🚀主组').querySelectorAll('.studio-node-pick')].find(b => b.textContent === 'old*').click();
   await sleep(5);                       // the state check is still pending
@@ -352,10 +482,16 @@ window.confirm = () => true;
   await sleep(60);
   check('the stale switch never PUT', puts().length === 1 && dict['🚀主组'].now === 'AI "x" / 新',
     puts().length + ' puts, now=' + dict['🚀主组'].now);
+  check('leaving the page cleared every preview', dotsOf('🚀主组').length === 0
+    && dotsOf('大组').length === 0 && dotsOf('超大组').length === 0 && !previewOf('🚀主组').hasAttribute('aria-label'),
+    dotsOf('🚀主组').length + ' dots, ' + dotsOf('大组').length + ' dots');
   stateDelay = 0;
   el('groups-tab').click();             // coming back reads fresh again
   await waitFor(() => summary('🚀主组') === '3 个节点 · 当前 AI "x" / 新 99ms', 're-entering groups re-reads the panel');
-  check('the re-entry read went through fetch', reads().length === 4, reads().length + ' reads');
+  check('the re-entry read went through fetch', reads().length === 5, reads().length + ' reads');
+  check('leaving the page had cleared the previews and re-entry restored them',
+    dotsOf('🚀主组').length === 3 && dotsOf('🚀主组')[1].classList.contains('current') && dotsOf('边界组').length === 10,
+    dotsOf('🚀主组').length + ' dots');
 
   // --- the split summary: count, current node and the colored delay are separate spans ---
   check('the selector summary splits count, current node and colored delay',
@@ -379,9 +515,11 @@ window.confirm = () => true;
       && nodeRowOf('AI "x" / 新').querySelector('.studio-node-pick').textContent === 'AI "x" / 新');
   check('a non-current node has no check',
     !nodeRowOf('old*').querySelector('.studio-node-check'));
-  check('node cards show the protocol chip when the core reports a type',
-    nodeRowOf('old*').querySelector('.studio-node-protocol')?.textContent === 'Shadowsocks'
-      && nodeRowOf('AI "x" / 新').querySelector('.studio-node-protocol')?.textContent === 'VLESS');
+  check('node cards abbreviate long protocols but keep the full type as title',
+    nodeRowOf('old*').querySelector('.studio-node-protocol')?.textContent === 'SS'
+      && nodeRowOf('old*').querySelector('.studio-node-protocol').title === 'Shadowsocks'
+      && nodeRowOf('AI "x" / 新').querySelector('.studio-node-protocol')?.textContent === 'WG'
+      && nodeRowOf('AI "x" / 新').querySelector('.studio-node-protocol').title === 'WireGuard');
   check('a node without a type degrades to no chip', !nodeRowOf('🈯斜杠/名称 🎉').querySelector('.studio-node-protocol'));
   check('each node card carries the single delay control with its live value',
     nodeRowOf('old*').querySelector('.studio-node-test').textContent === '193ms'

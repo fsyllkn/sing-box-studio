@@ -384,38 +384,95 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
     const seen = new Map();
     const {apps,intercepted} = appDirectory();
     const labels = new Map(apps.map(app => [app.packageName,app.label]));
-    for (const priority of ['high','normal']) {
+    const part = (title,count) => {
+      const head = node('div',null,'rule-part');
+      head.append(node('strong',title),node('span',`共 ${count} 条`,'rule-count'));
+      $('rules').append(head);
+    };
+    // Outbound state classes: a gone custom group is broken, a disabled one
+    // is paused; both stay readable as plain text elsewhere.
+    const outState = t => {
+      if (t?.kind === 'reject') return ' reject';
+      if (t?.kind !== 'custom') return '';
+      const g = policy.groups.find(g => g.id === t.id);
+      return g ? (g.enabled ? '' : ' paused') : ' broken';
+    };
+    const outSpan = t => {
+      const el = node('span',describe(t),'rule-out'+outState(t));
+      if (el.classList.contains('broken')) el.title = '分组已不存在，请重新选择出站';
+      if (el.classList.contains('paused')) el.title = '分组已停用，保存规则前需先启用分组';
+      return el;
+    };
+    const ruleLine = (type,t) => {
+      const line = node('small',null,'rule-line');
+      line.append(node('span',type,'rule-type'),node('span',' → ','rule-arrow'),outSpan(t));
+      return line;
+    };
+    const moreToggle = extra => {
+      const more = button('更多',() => {
+        extra.hidden = !extra.hidden;
+        more.textContent = extra.hidden ? '更多' : '收起';
+        more.setAttribute('aria-expanded',String(!extra.hidden));
+      });
+      more.setAttribute('aria-expanded','false');
+      return more;
+    };
+    // One card per rule: name plus enable state, the type → outbound line
+    // with live status chips, and the same warnings as before. Edit and the
+    // enable toggle stay visible; copy, same-tier moves and delete fold
+    // behind the 更多 toggle.
+    const ruleCard = (r,index,rows) => {
+      const box = node('article',null,'rule-card'+(r.enabled?'':' rule-off'));
+      box.append(node('strong',r.name+(r.enabled?'':' · 已停用'),'rule-name'));
+      box.append(ruleLine(types[r.type],r.target));
+      const detail = r.type === 'package_name' ? `${r.values.length} 个 App` : r.values.join('、');
+      box.append(node('small',detail,'rule-detail'));
+      let conflict = '';
+      if (r.enabled) for (const value of r.values) {
+        const k = r.type+':'+value;
+        if (seen.has(k)) conflict = '有相同匹配值，先命中「'+seen.get(k)+'」'; else seen.set(k,r.name);
+      }
+      if (r.type === 'package_name' && r.enabled && r.values.some(pkg=>!intercepted.has(pkg))) conflict += ' 有未接管的 App，请在应用页勾选并保存。';
+      if (conflict) box.append(node('small',conflict,'warning'));
+      const extra = node('div',null,'actions rule-extra'); extra.hidden = true;
+      extra.append(button('复制',()=>ruleEditor(r,true)));
+      for (const [delta, text] of [[-1,'上移'],[1,'下移']]) {
+        const next = rows[index+delta]; if (!next) continue;
+        extra.append(button(text,()=>{
+          const a = policy.rules.indexOf(r), b = policy.rules.indexOf(next);
+          [policy.rules[a],policy.rules[b]] = [next,r]; refresh();
+        }));
+      }
+      extra.append(button('删除',()=>{ if (confirm('删除「'+r.name+'」？')) { policy.rules.splice(policy.rules.indexOf(r),1); refresh(); } }));
+      const bar = node('div',null,'actions rule-actions');
+      bar.append(button('编辑',()=>ruleEditor(r)),button(r.enabled?'停用':'启用',()=>{r.enabled=!r.enabled;refresh();}),moreToggle(extra));
+      box.append(bar,extra);
+      return box;
+    };
+    for (const [priority,title] of [['high','高优先级 · 含指定 App'],['normal','普通自定义规则']]) {
       const rows = policy.rules.filter(r => r.priority === priority);
-      rows.forEach((r,index) => {
-        const actions = [button('编辑',()=>ruleEditor(r)),button('复制',()=>ruleEditor(r,true)),button(r.enabled?'停用':'启用',()=>{r.enabled=!r.enabled;refresh();})];
-        for (const [delta, text] of [[-1,'上移'],[1,'下移']]) {
-          const next = rows[index+delta]; if (!next) continue;
-          actions.push(button(text,()=>{
-            const a = policy.rules.indexOf(r), b = policy.rules.indexOf(next);
-            [policy.rules[a],policy.rules[b]] = [next,r]; refresh();
-          }));
-        }
-        actions.push(button('删除',()=>{ if (confirm('删除「'+r.name+'」？')) { policy.rules.splice(policy.rules.indexOf(r),1); refresh(); } }));
-        let conflict = '';
-        if (r.enabled) for (const value of r.values) {
-          const k = r.type+':'+value;
-          if (seen.has(k)) conflict = '有相同匹配值，先命中「'+seen.get(k)+'」'; else seen.set(k,r.name);
-        }
-        const byApp = r.type === 'package_name';
-        const detail = byApp ? `${r.values.length} 个 App` : r.values.join('、');
-        if (byApp && r.enabled && r.values.some(pkg=>!intercepted.has(pkg))) conflict += ' 有未接管的 App，请在应用页勾选并保存。';
-        card($('rules'),`${priority==='high'?'高':'普通'} · ${r.name}${r.enabled?'':' · 已停用'}`,`${types[r.type]} → ${describe(r.target)}\n${detail}`,actions,conflict);
-      });
+      part(title,rows.length);
+      rows.forEach((r,index)=>$('rules').append(ruleCard(r,index,rows)));
     }
-    renderGroups();
-    if (policy.apps.length) $('rules').append(node('h2','旧版应用规则'));
+    part('旧版应用出站',policy.apps.length);
     for (const a of policy.apps) {
-      const remove = button('删除',()=>{
+      const box = node('article',null,'rule-card rule-legacy');
+      box.append(node('strong',labels.get(a.package) || a.package,'rule-name'));
+      const line = node('small',null,'rule-line');
+      line.append(node('span',a.package,'rule-type'),node('span',' → ','rule-arrow'),
+        node('span',a.mode==='follow'?'跟随普通分流':describe(a.target),'rule-out'+(a.mode==='follow'?'':outState(a.target))));
+      box.append(line);
+      const extra = node('div',null,'actions rule-extra'); extra.hidden = true;
+      extra.append(button('删除',()=>{
         if (confirm(`删除「${a.package}」的旧版出站设置？`)) { policy.apps.splice(policy.apps.indexOf(a),1); refresh(); }
-      });
-      card($('rules'),labels.get(a.package) || a.package,`${a.package} → ${a.mode==='follow'?'跟随普通分流':describe(a.target)}`,[remove]);
+      }));
+      const bar = node('div',null,'actions rule-actions');
+      bar.append(moreToggle(extra));
+      box.append(bar,extra);
+      $('rules').append(box);
     }
     if (!policy.rules.length && !policy.apps.length) $('rules').append(node('small','尚无自定义规则，当前沿用模板分流。'));
+    renderGroups();
     changed();
   }
   function reset(data, directory) {

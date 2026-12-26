@@ -5,20 +5,24 @@
   --danger: #ac3434; --warn: #be5700; --pad: clamp(12px, 4vw, 22px);
   /* Four-tier fresh-delay colors, shared by the summary and node buttons.
      Zashboard's panel colors, darkened for readability on the light theme:
-     green approximates oklch(66% .1 160), yellow #ffc504, and
-     red #f4606c stay hue-true, just deeper; slow is #f5a742 sampled
-     from the bold text at the bottom of the user's color.png. */
-  --delay-fast: #1e7a55; --delay-mid: #8a6d00; --delay-slow: #f5a742; --delay-high: #c73a44;
+     green approximates oklch(66% .1 160), and red #f4606c stays
+     hue-true, just deeper; slow is #f5a742 sampled from the bold text
+     at the bottom of the user's color.png, mid pairs with it - a deeper
+     #B99400 on the light theme and zashboard's #FFD43B on the dark. */
+  --delay-fast: #1e7a55; --delay-mid: #B99400; --delay-slow: #f5a742; --delay-high: #c73a44;
+  /* Live-rate chart lines and readouts: theme-aware instead of fixed hexes. */
+  --chart-up: #1e7a55; --chart-down: #0b69c3;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0d1717; --paper: #162423; --well: #1e302e; --ink: #edf7f3; --sub: #a4bbb6;
     --line: #2d413e; --accent: #72e2bd; --on: #072f25; --tint: #153e35; --track: #627873;
     --danger: #ffaaa5; --warn: #ffc080;
+    --chart-up: #55a57d; --chart-down: #6db3f2;
     /* WebView-safe hex of the panel's original three colors, plus the slow
-       tier #f5a742 sampled from the bold text at the bottom of the
-       user's color.png. */
-    --delay-fast: #55a57d; --delay-mid: #ffc504; --delay-slow: #f5a742; --delay-high: #f4606c;
+       tier #f5a742 sampled from the bold text at the bottom of the user's
+       color.png and zashboard's #FFD43B mid tier. */
+    --delay-fast: #55a57d; --delay-mid: #FFD43B; --delay-slow: #f5a742; --delay-high: #f4606c;
   }
 }
 * { box-sizing: border-box; }
@@ -116,16 +120,39 @@ nav i + i { top: 18px; }
 .notice, code, small { overflow-wrap: anywhere; }
 .notice { margin: 0 0 12px; }
 .notice.error { color: var(--danger); border-left: 3px solid; padding-left: 9px; }
+/* One-tap copy: the top status notices and every desensitized log entry
+   copy their own on-screen text. Feedback paints beside the text through a
+   transient class (textContent and hidden stay untouched), and long-press
+   text selection remains available - no user-select or animation changes. */
+:is(#message,#sub-message,#home-message,#logs-status,.copyable):not(:empty) { cursor: copy; }
+.copy-ok::after { content: ' · 已复制'; color: var(--accent); }
+.copy-fail::after { content: ' · 复制失败'; color: var(--danger); }
 .filters { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
 select, input:not([type=checkbox]), textarea { padding: 9px 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--well); min-height: 44px; font-size: 14px; }
 option { background: var(--paper); color: var(--ink); }
 .search svg { left: 11px; color: var(--sub); }
 .search input[type=search] { width: 100%; padding-left: 35px; }
 ::placeholder { color: var(--sub); }
-.bulk { font-variant-numeric: tabular-nums; }
+.bulk { flex-wrap: wrap; row-gap: 4px; font-variant-numeric: tabular-nums; }
 .bulk span { margin-right: auto; }
 .bulk button { font-size: 13px; padding: 0 6px; }
 .bulk button:last-child { padding-right: 0; color: var(--sub); }
+/* Category select: a funnel icon mirrors the search field so both controls
+   read as one clearly separated search/filter pair. */
+.cat { position: relative; display: flex; align-items: center; }
+.cat svg { position: absolute; left: 11px; pointer-events: none; color: var(--sub); width: 15px; height: 15px; }
+.cat select { padding-left: 31px; min-width: 118px; }
+/* Apps bulk bar: the same static accent strip as the rules partitions
+   (theme-aware through --accent in light and dark) appears only while a
+   search or category narrows the list, tying the count line and the
+   bulk buttons to the matched scope; wraps instead of crowding at 320px.
+   Deliberately not animated - nothing repaints (or drains battery) while
+   the list sits idle. */
+#apps-panel .bulk { position: relative; padding-bottom: 7px; }
+#apps-panel .bulk.filtered::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent) 30%, var(--accent) 70%, transparent); opacity: .5;
+}
 #app-scroll {
   overflow-y: auto; border-top: 1px solid var(--line); overflow-anchor: none;
   height: clamp(184px, 100vh - 430px, 630px); height: clamp(184px, 100dvh - 430px, 630px);
@@ -148,7 +175,12 @@ input:checked[type=checkbox]::after { transform: translateX(18px); background: v
 :is(.app, #sub-groups .chips) input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
 :is(.app, #sub-groups .chips) input[type=checkbox]:checked::after { display: block; width: 5px; height: 10px; top: 2px; left: 6px; transform: rotate(45deg); border: solid var(--on); border-width: 0 2px 2px 0; background: none; border-radius: 0; }
 .app input:checked + .app-text strong { color: var(--accent); }
-#empty { text-align: center; margin: 48px auto; }
+/* Selected rows carry a slim accent bar on the left: readable at a glance
+   in both themes, without touching the fixed rowHeight layout. */
+.app:has(input:checked)::before { content: ''; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--accent); }
+#empty { display: grid; justify-items: center; gap: 10px; margin: 48px auto; text-align: center; }
+#empty strong { font-size: 15px; color: var(--ink); }
+#empty button { min-height: 36px; padding-inline: 12px; font-size: 13px; }
 .savebar { position: sticky; bottom: 0; z-index: 1; background: var(--paper); border-top: 1px solid var(--line); padding: 12px 0 max(12px, env(safe-area-inset-bottom)); }
 main .savebar { bottom: var(--dock-space); padding-bottom: 12px; }
 #apps-panel .savebar { position: static; }
@@ -157,24 +189,50 @@ main .savebar { bottom: var(--dock-space); padding-bottom: 12px; }
 .primary:disabled, .primary:active:not(:disabled) { background: var(--tint); color: var(--accent); opacity: 1; }
 #count { font-size: 14px; font-weight: 600; }
 .master { background: var(--tint); border-radius: 12px; padding: 12px; margin: 5px 0 10px; font-weight: 600; }
-#home-routes { display: grid; gap: 14px; margin-bottom: 12px; }
-.home-route { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 12px; row-gap: 10px; background: var(--well); border: 1px solid var(--line); padding: 0 12px 14px; border-radius: 15px; }
+#home-routes { display: grid; gap: 12px; margin-bottom: 12px; }
+/* Intranet routes: one simplified single-column stack per card. The number
+   row and the name stay inline, textareas span the full width, and every
+   card ends with one action row (moves + delete) then hint and source note. */
+.home-route { display: grid; grid-template-columns: minmax(0,1fr); row-gap: 10px; background: var(--well); border: 1px solid var(--line); padding: 12px 12px 14px; border-radius: 15px; }
 .field { display: grid; min-width: 0; gap: 5px; font-size: 13px; color: var(--sub); }
 .field > :is(input:not([type=checkbox]),select,textarea) { width: 100%; color: var(--ink); background: var(--paper); border-radius: 9px; }
 .home-route .field:first-child { display: flex; align-items: center; gap: 9px; font-weight: 600; color: var(--ink); }
 .home-route .field:first-child input { order: -1; }
-.home-route > button { grid-area: 1 / 2; justify-self: end; font-size: 13px; color: var(--danger); }
-.route-order, .route-hint { grid-column: 1 / -1; color: var(--sub); font-size: 13px; overflow-wrap: anywhere; }
-.route-order { display: flex; gap: 12px; }
+.home-route .field:nth-child(2) { display: flex; align-items: center; gap: 8px; }
+.home-route .field:nth-child(2) > input { flex: 1; }
+.route-order { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--sub); font-size: 13px; overflow-wrap: anywhere; }
 .route-order button { color: var(--accent); padding: 0 8px; }
+.route-order .route-remove { margin-left: auto; color: var(--danger); padding-right: 0; }
+.route-hint { grid-column: 1 / -1; color: var(--sub); font-size: 13px; overflow-wrap: anywhere; }
 .route-hint.error { color: var(--danger); }
 .route-order:empty, .route-hint:empty { display: none; }
 #runtime { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--sub); margin: 0 0 6px; line-height: 1.7; white-space: pre-line; }
 #overview-help { margin-top: 12px; }
 #service-enabled:disabled { opacity: .55; }
-#service-restart { width: 100%; background: var(--well); border: 1px solid var(--line); margin-bottom: 8px; }
+#service-restart { width: 100%; background: var(--well); border: 1px solid var(--line); margin: 0; }
 #service-restart:active:not(:disabled) { background: var(--tint); }
 #service-enabled[aria-busy=true] { transition: none; cursor: wait; opacity: .48; }
+
+/* Overview sections: the built DOM runs 核心服务 → 运行状态（fallback 提示紧随
+   #runtime）→ 实时速率 → AI 出口联动 → 热点与 USB 共享. One light divider
+   between neighboring sections, uniform row spacing, and toolbars that wrap
+   (with full touch targets) down to 320px. */
+.ovs + .ovs { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 12px; }
+.ovs > .master { margin: 0 0 8px; }
+.ovs .toolbar { flex-wrap: wrap; row-gap: 4px; }
+.ovs .toolbar > .master.compact { margin: 0; padding: 9px 12px; font-size: 13px; }
+.ovs .notice { margin: 6px 0 0; }
+.ovs .notice:last-child { margin-bottom: 0; }
+#link-nodes { margin: 2px 0 0; font-size: 13px; line-height: 1.7; font-variant-numeric: tabular-nums; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; }
+#traffic-status { min-height: 1.5em; }
+#traffic-now { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 6px 12px; margin: 6px 0; font-size: 13px; color: var(--sub); font-variant-numeric: tabular-nums; }
+#traffic-chart { display: block; width: 100%; height: 56px; }
+#traffic-grid { stroke: var(--line); stroke-width: 0.5; }
+#traffic-up-line { stroke: var(--chart-up); }
+#traffic-down-line { stroke: var(--chart-down); }
+#traffic-up { color: var(--chart-up); }
+#traffic-down { color: var(--chart-down); }
+#traffic-scale { color: var(--sub); }
 #overview-help > details { border-top: 1px solid var(--line); }
 #overview-help > details > summary { color: var(--accent); }
 #overview-help ol { padding-left: 1.5em; margin: 4px 0 12px; }
@@ -182,7 +240,7 @@ main .savebar { bottom: var(--dock-space); padding-bottom: 12px; }
 #overview-help strong { color: var(--ink); }
 #overview-help .guide-tip { padding: 10px 12px; background: var(--well); border-radius: 12px; }
 #message:empty, #sub-message:empty { display: none; }
-.home-route small { grid-area: 3 / 1 / auto / -1; color: var(--accent); }
+.home-route small { grid-column: 1 / -1; color: var(--accent); }
 .home-route small:empty { display: none; }
 .home-route textarea { resize: vertical; }
 footer { text-align: center; }
@@ -210,8 +268,42 @@ article small { display: block; white-space: pre-line; margin-top: 4px; }
 .actions, .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .actions { margin: 5px -4px -7px; }
 .actions button { font-size: 13px; }
+
+/* Rules page: three partitions (high / normal / legacy apps), each with a
+   count and a thin static accent strip (theme-aware through --accent so it
+   works in light and dark). No keyframes: the strip never animates, so an
+   open page costs no repaints. */
+.rule-part { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 4px; padding-bottom: 6px; border-bottom: 1px solid var(--line); position: relative; }
+.rule-part strong { font-size: 13px; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
+.rule-part .rule-count { margin-left: auto; flex: none; font-size: 12px; color: var(--sub); font-variant-numeric: tabular-nums; }
+.rule-part::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent) 30%, var(--accent) 70%, transparent); opacity: .5;
+}
+#rules-priority { margin: -4px 0 12px; font-size: 12.5px; }
+/* Rule cards: the type → outbound line is highlighted as status chips; a
+   gone group paints broken, a disabled one paused, reject as danger. Edit
+   and the enable toggle stay visible; copy/move/delete fold under 更多. */
+.rule-card { display: grid; gap: 5px; }
+.rule-card.rule-off { opacity: .62; }
+.rule-name { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.rule-line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 0; font-size: 12.5px; }
+.rule-line .rule-arrow { color: var(--sub); }
+.rule-type, .rule-out { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); font-size: 11px; font-weight: 500; color: var(--sub); max-width: 100%; overflow-wrap: anywhere; }
+.rule-out { color: var(--accent); font-weight: 650; }
+.rule-out.reject { color: var(--danger); }
+.rule-out.broken { color: var(--danger); border-style: dashed; }
+.rule-out.paused { color: var(--warn); }
+.rule-detail { margin: 0; }
+.rule-actions { margin: 4px -4px -7px; }
+.rule-extra[hidden] { display: none !important; }
+.rule-extra { margin: 2px -4px -7px; }
+.rule-legacy .rule-type { max-width: 100%; }
 .chips > * { display: flex; gap: 7px; align-items: center; padding: 7px 10px; font-size: 13px; background: var(--well); border-radius: 11px; overflow-wrap: anywhere; }
-dialog { color: var(--ink); background: var(--paper); border: none; border-radius: 20px; width: min(92vw,510px); max-height: 86vh; padding: 18px 16px 0; overflow-wrap: anywhere; }
+/* Long dialogs scroll inside their own 86vh box (the sticky savebar keeps
+   取消/加入草稿 pinned at the bottom of the scrollport); focus-visible
+   outlines stay theme-aware in both color schemes. */
+dialog { color: var(--ink); background: var(--paper); border: none; border-radius: 20px; width: min(92vw,510px); max-height: 86vh; padding: 18px 16px 0; overflow-wrap: anywhere; overflow-y: auto; overscroll-behavior: contain; }
 dialog::backdrop { background: #041c1ba3; }
 #fields { display: grid; gap: 12px; margin-block: 16px; grid-template-columns: minmax(0,1fr); }
 #fields .field :is(input:not([type=checkbox]),textarea,select) { background: var(--well); }
@@ -234,6 +326,7 @@ dialog::backdrop { background: #041c1ba3; }
 #message, #home-message { position: sticky; top: 0; z-index: 2; margin: 0; padding-block: 7px; background: var(--bg); }
 #home-message { background: var(--paper); }
 #home-panel, #subscriptions-panel .card + .card { margin-top: 12px; }
+#home-panel + #rule-mirror { margin-top: 12px; }
 #rules-dirty:not([hidden]) + #home-dirty { display: none; }
 #subscriptions-panel .field { margin-block: 10px; }
 #subscriptions-panel h2 { margin-top: 0; }
@@ -243,22 +336,56 @@ dialog::backdrop { background: #041c1ba3; }
 #sub-editor > summary, #sub-editor > summary::after { color: var(--accent); }
 #sub-editor .savebar { position: static; }
 #sub-location { overflow-wrap: anywhere; color: var(--sub); font-size: 12px; }
-#sub-mode:empty { display: none; }
-#sub-mode { border-radius: 12px; background: var(--tint); padding: 10px; color: var(--accent); }
+/* The live effective-providers line leads the page right under the title. */
+#sub-live { border-radius: 12px; background: var(--tint); border-inline-start: 3px solid var(--accent); padding: 9px 12px; color: var(--ink); font-weight: 650; }
+#sub-mode { border-radius: 12px; background: var(--tint); padding: 0 10px; color: var(--accent); }
+#sub-mode > summary { min-height: 42px; font-size: 13px; color: var(--accent); }
+#sub-mode > summary::after { font-size: 15px; }
+#sub-mode[open] > summary { border-bottom: 1px dashed var(--line); }
+#sub-mode > p { margin: 8px 0 10px; font-size: 13px; color: var(--sub); }
 #sub-mode.warning { color: var(--warn); background: var(--well); }
+#sub-mode.warning > summary, #sub-mode.warning > summary::after { color: var(--warn); }
 .sub-tabs { display: grid; grid-template-columns: repeat(3,1fr); background: var(--well); border-radius: 14px; padding: 3px; margin-block: 12px; }
 .sub-tabs button { font-size: 13px; color: var(--sub); }
 .sub-tabs [aria-pressed=true] { color: var(--accent); background: var(--paper); box-shadow: 0 2px 5px #092f2510; }
-.sub-row { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
+.sub-row { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid var(--line); }
 .sub-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sub-row > button { flex: none; }
 .sub-row small { display: block; }
 .sub-more { padding-bottom: 6px; }
 .sub-more > summary { min-height: 44px; color: var(--sub); font-size: 12px; font-weight: 400; }
 .sub-more .delete { color: var(--danger); }
+
+/* Source list partition: the same static accent strip as the rules page
+   (theme-aware through --accent in light and dark, never animated) rides
+   under the list header, which carries the count the card title used to
+   duplicate. */
+.sub-part { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; padding: 2px 0 7px; border-bottom: 1px solid var(--line); position: relative; }
+.sub-part strong { font-size: 13px; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
+.sub-part .sub-count { margin-left: auto; flex: none; font-size: 12px; color: var(--sub); font-variant-numeric: tabular-nums; }
+.sub-part::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent) 30%, var(--accent) 70%, transparent); opacity: .5;
+}
+.sub-part + #sub-items .sub-entry:first-child .sub-row { border-top: none; }
+/* Each source row: the name on its own line, then a wrapping chip line for
+   the type (远程订阅/本地文件 plus the interval or file format) and the
+   status (已加载/未加载/仅作备用/已停用) - the same pill vocabulary as the
+   rule cards, so a glance answers "what is this and is it live". The remote
+   update stays a prominent accent button; everything else folds under
+   更多操作. The chips wrap instead of crowding down to 320px. */
+.sub-main { display: grid; gap: 3px; }
+.sub-name { font-size: 14px; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
+.sub-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.sub-chip { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); font-size: 11px; font-weight: 500; color: var(--sub); max-width: 100%; overflow-wrap: anywhere; }
+.sub-chip.type { color: var(--accent); font-weight: 650; }
+.sub-chip.ok { color: var(--accent); font-weight: 650; }
+.sub-chip.paused { color: var(--warn); }
+.sub-chip.off { color: var(--danger); }
+.sub-row .primary { background: var(--accent); color: var(--on); flex: none; min-height: 36px; padding-inline: 12px; font-size: 13px; }
 #sub-view-text { width: 100%; height: 50vh; resize: vertical; font: 12px/1.6 monospace; }
 @media (max-width: 540px) {
   .field:not(:first-child) { grid-column: 1/-1; }
-  .home-route small { grid-row: 4; }
 }
 @media (max-width: 360px) {
   body { padding-inline: 8px; }
@@ -266,6 +393,9 @@ dialog::backdrop { background: #041c1ba3; }
   .mark { width: 27px; }
   .filters, .bulk button, .search input[type=search], #filter, #count { font-size: 12px; }
   .savebar button { padding-inline: 9px; }
+  .sub-row .primary { min-height: 34px; padding-inline: 10px; }
+  /* The 20-char timestamps plus markers stay readable down to 320px. */
+  #logs-panel pre { font-size: 12px; line-height: 1.7; }
 }
 @media (prefers-reduced-motion: no-preference) {
   nav button, .primary, .master input, .home-route input[type=checkbox] { transition: background-color .15s, color .15s; }
@@ -281,10 +411,13 @@ dialog::backdrop { background: #041c1ba3; }
 
 #logs-panel { min-width: 0; contain: inline-size; }
 #logs-status { min-height: 1.5em; }
-#logs-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; height: clamp(120px, 32svh, 360px); overflow: auto; font: 13px/1.8 monospace; user-select: text; }
+#logs-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; height: clamp(120px, 32svh, 360px); overflow: auto; font: 13px/1.8 monospace; user-select: text; color: var(--sub); }
+/* Per-line severity colors, shared by both views and both color schemes. */
+#logs-panel pre .log-ok { color: var(--accent); }
+#logs-panel pre .log-bad { color: var(--danger); }
+#logs-panel pre .log-warn { color: var(--warn); }
 #logs-panel #logs-errors { height: clamp(84px, 18svh, 200px); }
 #logs-panel.core-view #logs-errors { height: clamp(204px, 50svh, 560px); }
-#logs-errors { color: var(--warn); }
 
 /* Compact runtime group cards: only in builds that carry the runtime
    proxies layer. The header stays one touch row - group name plus a runtime
@@ -293,22 +426,40 @@ dialog::backdrop { background: #041c1ba3; }
    after expanding. .studio-group-nodes stays hidden until the runtime
    switcher fills it. */
 .studio-group-head { display: flex; align-items: center; gap: 8px; }
+/* The title button is a three-column grid: the explicit expand arrow on the
+   left spans every row, the group name and the runtime type chip share the
+   first row, then the summary line and the independent delay preview sit
+   below. Grid placement keys off the element classes, so the markup order
+   injected around studio's own children never matters. */
 .studio-group-title {
-  flex: 1; min-width: 0; flex-direction: column; align-items: flex-start; justify-content: center;
-  gap: 1px; padding: 5px 8px; border-radius: 12px; color: var(--ink);
+  flex: 1; min-width: 0;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center; column-gap: 6px; row-gap: 2px;
+  padding: 5px 8px; border-radius: 12px; color: var(--ink);
   font-size: 15px; font-weight: 650; text-align: left;
 }
 .studio-group-title:active { background: var(--tint); }
-.studio-group-name { max-width: 100%; overflow-wrap: anywhere; }
+.studio-group-arrow { grid-area: 1 / 1 / span 3; align-self: center; color: var(--sub); font-size: 12px; line-height: 1; }
+.studio-group-title[aria-expanded="true"] .studio-group-arrow { transform: rotate(90deg); }
+.studio-group-name { grid-area: 1 / 2; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.studio-group-type {
+  grid-area: 1 / 3; justify-self: end; padding: 1px 7px;
+  border: 1px solid var(--line); border-radius: 999px;
+  font-size: 10px; font-weight: 650; line-height: 1.6; color: var(--sub); white-space: nowrap;
+}
 /* The summary is a flex row of spans: the count and the colored delay never
    shrink, only the current-node span truncates - on a narrow screen the
    delay stays visible instead of being ellipsized away. */
 .studio-group-summary {
+  grid-area: 2 / 2 / span 1 / -1;
   display: flex; align-items: baseline; gap: 0;
   margin: 0; font-size: 12px; font-weight: 500; color: var(--sub);
   max-width: 100%; white-space: nowrap;
 }
 .studio-group-summary > span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* The Compatible warning is never omitted: its span may wrap internally
+   (anywhere, no ellipsis) when a narrow screen cannot fit one line. */
+.studio-group-summary .sg-now.sg-wrap { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; flex: 1 1 auto; }
 .studio-group-summary .sg-count, .studio-group-summary .sg-delay, .studio-group-summary .sg-flag { flex: none; }
 .studio-group-summary .sg-now { flex: 0 1 auto; }
 .studio-group-summary .sg-delay { font-weight: 650; }
@@ -324,17 +475,35 @@ dialog::backdrop { background: #041c1ba3; }
 .studio-group-nodes { margin-top: 8px; }
 .studio-group-nodes:empty { display: none; }
 @media (max-width: 360px) {
-  .studio-group-title { padding-inline: 5px; font-size: 14px; }
   .studio-group-toggle { padding-inline: 8px; }
 }
 
 /* Studio runtime node picker (compact cards only): a two-column adaptive
    node grid that also works on phones, long node names ellipsized, the card
-   title kept as an explicit flex row. Scoped to the picker's own classes
+   title kept as an explicit grid. Scoped to the picker's own classes
    plus the #proxy-status line injected next to the groups list. */
-.studio-group-title { display: flex; }
+/* The independent in-title preview, zashboard's ProxyPreview in plain CSS:
+   one colored dot per node in list order for every group - the dots wrap
+   onto more lines instead of ever collapsing into a proportional bar, and
+   a large group caps at 48 dots plus a remaining count. The four tiers
+   reuse the --delay-* vars, untested is the neutral --track and a failed
+   test stays --warn - distinct from both. */
+.studio-group-preview { grid-area: 3 / 2 / span 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.studio-group-preview:empty { display: none; }
+.studio-group-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; }
+.studio-group-dot.current { outline: 2px solid var(--accent); outline-offset: 1px; }
+.studio-group-rest { flex: none; font-size: 10px; color: var(--sub); white-space: nowrap; }
+.studio-group-preview .t-fast { background: var(--delay-fast); }
+.studio-group-preview .t-mid { background: var(--delay-mid); }
+.studio-group-preview .t-slow { background: var(--delay-slow); }
+.studio-group-preview .t-high { background: var(--delay-high); }
+.studio-group-preview .t-none { background: var(--track); }
+.studio-group-preview .t-fail { background: var(--warn); }
 .studio-node-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* The title already carries the total, so the tools line only reports the
+   filtered subset while a search is active - and collapses otherwise. */
 .studio-node-count { margin-right: auto; }
+.studio-node-count:empty { display: none; }
 .studio-node-search { flex: 1; min-width: 110px; min-height: 34px; padding: 4px 9px; font-size: 13px; }
 .studio-node-sort, .studio-group-test { min-height: 34px; padding-inline: 8px; font-size: 13px; }
 .studio-node-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 6px; margin-top: 8px; }
@@ -415,7 +584,13 @@ dialog::backdrop { background: #041c1ba3; }
   .studio-node-list { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
   .studio-node-search { min-width: 96px; }
   .studio-group-summary .sg-delay { font-weight: 750; }
+  .studio-group-title { padding-inline: 5px; font-size: 14px; column-gap: 4px; }
+  .studio-group-dot { width: 8px; height: 8px; }
+  .studio-group-dot.current { outline-width: 1.5px; outline-offset: 1px; }
   .studio-diag-cols { grid-template-columns: 1fr; }
   .studio-diag-tools input { min-width: 130px; }
   .studio-diag-tools select { max-width: 100%; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .studio-group-arrow { transition: transform .15s ease-out; }
 }

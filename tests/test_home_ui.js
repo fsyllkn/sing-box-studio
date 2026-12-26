@@ -93,7 +93,10 @@ test('new profiles remain unsaved and deleting a new profile clears the pending 
   await open(f);
   assert.equal(f.commands.length, 1);
   const card = f.elements['home-routes'].children[1];
-  await card.children[5].fire('click');
+  // Moves and delete share one action row; the bottom route offers only 上移.
+  const row = card.children[5];
+  assert.deepEqual(row.children.map(b => b.textContent), ['↑ 上移', '删除路由']);
+  await row.children[1].fire('click');
   assert.equal(f.elements['home-routes'].children.length, 1);
   assert.equal(f.requests.length, 0);
   assert.ok(f.elements['home-dirty'].hidden && f.elements['home-save'].disabled);
@@ -119,7 +122,7 @@ test('draft persists, rejects duplicate networks and reorders overlapping routes
   assert.match(e['home-message'].textContent, /重复/); assert.equal(f.requests.length, 1);
   cidr.value = '192.168.68.0/25'; await cidr.fire('input');
   assert.match(card.children.at(-2).textContent, /覆盖/);
-  await card.children[6].children[0].fire('click'); await e['home-save'].fire('click');
+  await card.children[5].children[0].fire('click'); await e['home-save'].fire('click');
   assert.equal(f.requests[1].settings.routes[0].ip_cidr[0], cidr.value);
 });
 test('normal browser fails closed with no save capability', async () => {

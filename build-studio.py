@@ -208,12 +208,15 @@ fi''')
             if text.count(anchor) != 1: raise ValueError('unexpected overview controller')
             text = text.replace(anchor, replacement)
     if p.name == 'index.html':
-        anchor = '      <p id="fallback-hint"'
-        if text.count(anchor) != 1: raise ValueError('unexpected overview traffic anchor')
-        text = text.replace(anchor, Path('studio-traffic.html').read_text() + anchor)
-        anchor = '      <label class="master">热点与 USB 共享代理'
+        # Overview layout targets the built DOM, not the source template:
+        # core service -> runtime status (fallback hint right under #runtime)
+        # -> live rate -> AI egress link -> shared networking. Both widgets
+        # inject as whole .ovs sections in front of the shared-networking one.
+        anchor = '      <div class="ovs"><label class="master">热点与 USB 共享代理'
         if text.count(anchor) != 1: raise ValueError('unexpected overview layout')
-        text = text.replace(anchor, Path('studio-link.html').read_text() + anchor)
+        widgets = (Path('studio-traffic.html').read_text().rstrip() + '\n' +
+                   Path('studio-link.html').read_text().rstrip() + '\n')
+        text = text.replace(anchor, widgets + anchor)
         text = text.replace('<footer>SH SING-BOX ', '<footer>Sing Box ')
         text = text.replace('POLICY STUDIO &nbsp; · &nbsp; ', f'POLICY STUDIO {CODENAME} &nbsp; · &nbsp; ')
         text, count = re.subn(r'(<footer>[^<]*POLICY STUDIO[^<]*?· &nbsp; )[^<]+(?=</footer>)', rf'\g<1>v{VERSION}', text)

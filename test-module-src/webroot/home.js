@@ -137,8 +137,8 @@
           route[key] = textarea.value.split(/\r?\n/).filter(line => line.length > 0); changed();
         }); field(card, title, textarea);
       }
-      const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '删除路由';
-      remove.addEventListener('click', () => { routes.splice(index, 1); changed(); render(); }); card.append(remove);
+      // One action row per route: same-tier moves plus delete, replacing the
+      // old floating delete button above the move row.
       const order = document.createElement('div'); order.className = 'route-order';
       for (const [delta, label] of [[-1, '↑ 上移'], [1, '↓ 下移']]) {
         const to = index + delta;
@@ -150,6 +150,10 @@
         });
         order.append(move);
       }
+      const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '删除路由';
+      remove.className = 'route-remove';
+      remove.addEventListener('click', () => { routes.splice(index, 1); changed(); render(); });
+      order.append(remove);
       const hint = document.createElement('div'); hints.push(hint);
       showSources(); card.append(order, hint, sourceNote);
       fragment.append(card);

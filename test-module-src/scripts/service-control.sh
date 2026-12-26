@@ -18,6 +18,27 @@ case "$1" in
                 reason["value"]="缺少值或值格式错误"; reason["extra"]="根元素后存在多余内容"; reason["eof"]="文件为空或内容未结束"
                 reason["array"]="根元素必须是数组"; reason["object"]="根元素必须是对象"; reason["depth"]="嵌套过深"
                 reason["type"]="字段类型错误"; reason["unknown"]="核心不支持该字段"; reason["tag"]="标签重复或为空"
+                # Fixed diagnostic event codes from subscriptions.sh; the only
+                # free field is a numeric HTTP status. No tags, URLs or secrets.
+                ulabel["connect refused"]="控制器拒绝连接"; ulabel["timeout"]="等待控制器响应超时"
+                ulabel["not found"]="控制器地址无法解析"; ulabel["auth rejected"]="控制器鉴权失败"
+                ulabel["not loaded"]="核心没有该订阅"; ulabel["connect error"]="无法连接控制器"
+                ulabel["bad controller"]="运行配置缺少有效的控制器地址"; ulabel["bad secret"]="控制器密钥配置无效"
+                uhint["connect refused"]="核心可能未在运行，请到总览启动或重启核心。"
+                uhint["timeout"]="请稍后重试；持续失败请检查节点网络。"
+                uhint["not found"]="运行配置缺少控制器地址，请在总览重启核心。"
+                uhint["auth rejected"]="配置中的 Clash API 密钥与核心不一致，请重新保存配置。"
+                uhint["not loaded"]="请核对模板与运行配置，并在总览重启核心。"
+                uhint["connect error"]="控制器未在本机监听，请在总览重启核心。"
+                uhint["bad controller"]="运行配置缺少本机控制器地址或端口无效，请在总览重启核心。"
+                uhint["bad secret"]="配置中的 Clash API 密钥含非法字符，请重新保存配置。"
+                uhint["http"]="核心拒绝本次更新，请结合下方内核日志定位。"
+              }
+              src=="error" && /^provider update failed: [a-z]+( [a-z]+| [0-9][0-9][0-9])?$/ {
+                code=$0; sub(/^provider update failed: /,"",code)
+                if (code in ulabel) { print src ".log · ERROR · 订阅更新失败 · " ulabel[code] "  ↳ 解释：" uhint[code]; next }
+                if (code ~ /^http [0-9][0-9][0-9]$/) { print src ".log · ERROR · 订阅更新失败 · 核心返回 HTTP " substr(code,6) "  ↳ 解释：" uhint["http"]; next }
+                next
               }
               $1=="CONFIG_DIAG" && src ~ /build$/ && NF==4 && $2 ~ /^((defaults\/)?config\/(subscriptions\/template\/)?(config|base|route|dns|groups|providers|home-network|policy|include-packages)\.json|generated\.json)$/ && $3 ~ /^[0-9]+:[0-9]+$/ && ($4 in reason) {
                 if (!printed[$0]++) {

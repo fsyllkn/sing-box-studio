@@ -1,19 +1,21 @@
-      <div class="toolbar"><h2>实时速率</h2><label class="master" for="traffic-enabled" style="margin:0;padding:4px 12px;font-size:13px">监控<input id="traffic-enabled" type="checkbox" role="switch" aria-label="开启实时速率监控" checked></label></div>
-      <div id="traffic-body">
-      <div id="traffic-status" class="notice" role="status" style="margin:6px 0">核心运行后自动更新</div>
-      <div id="traffic-now" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:6px 12px;font-variant-numeric:tabular-nums;margin:6px 0">
-        <span>↑ 上传 <strong id="traffic-up" style="color:#3fb950">—</strong></span>
-        <span>↓ 下载 <strong id="traffic-down" style="color:#2f81f7">—</strong></span>
-        <span>单向峰值 <strong id="traffic-scale" style="color:#8b949e">—</strong></span>
-      </div>
-      <svg id="traffic-chart" viewBox="0 0 240 56" preserveAspectRatio="none" role="img" aria-label="最近 60 秒上下行速度，双线共用纵轴" style="display:block;width:100%;height:56px">
-        <g id="traffic-grid" stroke="#30363d" stroke-width="0.5">
-          <line x1="0" y1="16" x2="240" y2="16" vector-effect="non-scaling-stroke"/>
-          <line x1="0" y1="28" x2="240" y2="28" vector-effect="non-scaling-stroke"/>
-          <line x1="0" y1="40" x2="240" y2="40" vector-effect="non-scaling-stroke"/>
-        </g>
-        <polyline id="traffic-up-line" fill="none" stroke="#3fb950" stroke-width="1.5" vector-effect="non-scaling-stroke" points=""/>
-        <polyline id="traffic-down-line" fill="none" stroke="#2f81f7" stroke-width="1.5" vector-effect="non-scaling-stroke" points=""/>
-      </svg>
-      <p class="notice">最近 60 秒 · 仅统计核心流量，上下行共用刻度</p>
+      <div class="ovs">
+        <div class="toolbar"><h2>实时速率</h2><label class="master compact" for="traffic-enabled">监控<input id="traffic-enabled" type="checkbox" role="switch" aria-label="开启实时速率监控" checked></label></div>
+        <div id="traffic-body">
+        <div id="traffic-status" class="notice" role="status">核心运行后自动更新</div>
+        <div id="traffic-now">
+          <span>↑ 上传 <strong id="traffic-up">—</strong></span>
+          <span>↓ 下载 <strong id="traffic-down">—</strong></span>
+          <span>单向峰值 <strong id="traffic-scale">—</strong></span>
+        </div>
+        <svg id="traffic-chart" viewBox="0 0 240 56" preserveAspectRatio="none" role="img" aria-label="最近 60 秒上下行速度，双线共用纵轴">
+          <g id="traffic-grid">
+            <line x1="0" y1="16" x2="240" y2="16" vector-effect="non-scaling-stroke"/>
+            <line x1="0" y1="28" x2="240" y2="28" vector-effect="non-scaling-stroke"/>
+            <line x1="0" y1="40" x2="240" y2="40" vector-effect="non-scaling-stroke"/>
+          </g>
+          <polyline id="traffic-up-line" fill="none" stroke-width="1.5" vector-effect="non-scaling-stroke" points=""/>
+          <polyline id="traffic-down-line" fill="none" stroke-width="1.5" vector-effect="non-scaling-stroke" points=""/>
+        </svg>
+        <p class="notice">最近 60 秒 · 仅统计核心流量，上下行共用刻度</p>
+        </div>
       </div>
