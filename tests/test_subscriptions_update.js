@@ -231,6 +231,71 @@ test('a symlinked error.log is never appended to', t => {
   assert.equal(fs.readFileSync(target, 'utf8'), 'untouched\n');
 });
 
+// A realistic Clash export: comments and non-proxy sections (rules, groups)
+// must ride along untouched - only the proxies list is ever consumed.
+const CLASH = [
+  '# Clash 订阅导出',
+  'mixed-port: 7890',
+  'mode: rule',
+  'proxies:',
+  '  - name: "us-east"',
+  '    type: ss',
+  '    server: 192.0.2.1',
+  '    port: 8388',
+  '    cipher: aes-256-gcm',
+  '    password: "pass-word"',
+  '  - {name: hk-01, type: socks5, server: 192.0.2.2, port: 1080}',
+  'proxy-groups:',
+  '  - name: auto',
+  '    type: url-test',
+  '    proxies: [us-east, hk-01]',
+  'rules:',
+  '  - DOMAIN-SUFFIX,example.com,auto',
+  '  - MATCH,DIRECT',
+  '',
+].join('\n');
+
+// Multi-argument RPC (chunk/begin take positional args, not one JSON payload).
+function shellRpc(base, ...args) {
+  return spawnSync('/system/bin/sh', [path.join(base, 'scripts/subscriptions.sh'), ...args],
+    { cwd: ROOT, timeout: 40000, encoding: 'utf8' });
+}
+
+function importLocal(base, tag, format, data) {
+  const state = readRevision(base);
+  const begin = shellRpc(base, 'begin', 'custom');
+  assert.equal(begin.status, 0, begin.stderr);
+  const token = begin.stdout.trim();
+  for (let offset = 0; offset < data.length; offset += 49152) {
+    const chunk = shellRpc(base, 'chunk', 'custom', token, String(offset),
+      Buffer.from(data.subarray(offset, offset + 49152)).toString('base64'));
+    assert.equal(chunk.status, 0, chunk.stderr);
+  }
+  const payload = Buffer.from(JSON.stringify(
+    { tag, format, token, size: data.length, revision: state.revision })).toString('base64');
+  return { result: shellRpc(base, 'add', 'custom', payload), token };
+}
+
+test('real Clash YAML and YML imports survive the add chain byte-for-byte', t => {
+  const base = makeFixture(t);
+  const store = path.join(base, 'config/subscriptions');
+  for (const ext of ['yaml', 'yml']) {
+    const data = Buffer.from(CLASH, 'utf8');
+    const { result } = importLocal(base, `Clash ${ext}`, ext, data);
+    assert.equal(result.status, 0, result.stderr);
+    const items = JSON.parse(result.stdout).items;
+    const item = items.find(entry => entry.tag === `Clash ${ext}`);
+    assert.ok(item, `the ${ext} source is listed`);
+    assert.equal(item.file.split('.').pop(), ext);
+    // Comments and the untouched rules/groups sections stay byte-for-byte.
+    assert.equal(fs.readFileSync(path.join(store, item.file), 'utf8'), CLASH);
+  }
+  // The backend whitelist is unchanged: unknown extensions still refuse.
+  const bad = importLocal(base, 'bad', 'exe', Buffer.from('x'));
+  assert.equal(bad.result.status, 1);
+  assert.equal(bad.result.stderr, '格式不支持。\n');
+});
+
 test('the log page whitelist turns update failures into fixed explanations', t => {
   const base = makeFixture(t);
   fs.writeFileSync(path.join(base, 'runtime/error.log'), [

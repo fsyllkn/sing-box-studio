@@ -5,7 +5,7 @@
   const scripts = '/data/adb/modules/A_sh_singbox_copy_test/scripts/';
   let catalog, page = 'overview';
   const home = window.testHome;
-  const sections = {enabled:'enabled', apps:'packages', rules:'rules', groups:'groups'};
+  const sections = {enabled:'enabled', apps:'packages', rules:'rules', groups:'groups', network:'network'};
   const titles = {apps:'应用', rules:'规则', groups:'分组'};
   const pages = ['overview','groups','rules','apps','subscriptions','logs'];
   let selected = new Set(), original = new Set(), apps = [], revision = '', loadedTarget = '', busy = false, callbackId = 0;
@@ -38,7 +38,7 @@
   const mirrorInput=$('mirror-prefix');
   const mirrorDirty=()=>!!mirrorState && mirrorInput.value!==mirrorState.prefix;
   const dirty = () => changes.size > 0 || studio.modified || subs.dirty || mirrorDirty();
-  const pageDirty = id => id === 'apps' ? changes.size > 0 : studio.dirty(sections[id]);
+  const pageDirty = id => id === 'apps' ? changes.size > 0 || studio.dirty('apps') : studio.dirty(sections[id]);
   function message(text, error = false) { $('message').textContent = text; $('message').className = error ? 'notice error' : 'notice'; }
   function rootExec(command, timeoutMs = 30000) {
     return new Promise((resolve, reject) => {
@@ -325,6 +325,8 @@
     $('refresh-status').disabled = busy || switching;
     $('service-restart').disabled = busy || switching || serviceState!=='on';
     syncShared();
+    // A complete-config state read also pauses the network strategy editor.
+    syncNetwork();
   }
   async function showStatus() {
     const request = ++statusRequest;
@@ -437,12 +439,48 @@
     updateControls();
     syncShared();
   }
+  // Overview network strategy: a draft select plus an explicit save button,
+  // mirroring the rules/groups model. Only the user-profile build ever stacks
+  // the strategy, so a complete-config profile or the defaults template locks
+  // the control with an explanation instead of a silent no-op.
+  const strategyInput = $('network-strategy');
+  const networkBase = '仅用户分文件配置且启用自定义策略时叠加，完整配置与兜底不叠加；定制 DNS 或路由模板时构建会被拒绝。保存后需重启核心。';
+  function syncNetwork() {
+    const saved = studio.policy.network?.ip_strategy || '';
+    if (strategyInput.value !== saved) strategyInput.value = saved;
+    const locked = standalone && loadedTarget === 'custom';
+    strategyInput.disabled = busy || !revision || locked || loadedTarget === 'defaults';
+    $('network-save').disabled = busy || strategyInput.disabled || !revision || !studio.dirty('network');
+    $('network-hint').textContent = locked ? '完整配置模式下网络策略不叠加，不可编辑。'
+      : loadedTarget === 'defaults' ? '默认模板仅供兜底构建，此策略不会生效；请切回「用户配置」设置。'
+      : networkBase + (!studio.policy.enabled ? '当前自定义策略总开关已关闭，此策略不会生效。' : '');
+  }
+  strategyInput.addEventListener('change', () => {
+    if (strategyInput.disabled) { strategyInput.value = studio.policy.network?.ip_strategy || ''; return; }
+    studio.setNetwork(strategyInput.value);
+    message('全局 IP 策略草稿已更新，点「保存策略」写入。');
+  });
+  $('network-save').addEventListener('click', async () => {
+    if (busy || page !== 'overview' || !revision || !studio.dirty('network') || $('target').value !== loadedTarget) return;
+    setBusy(true); message('正在检查全局 IP 策略…');
+    try {
+      const request = {revision, policy:studio.candidate('network')};
+      const report = JSON.parse(await rpc('check',loadedTarget,request));
+      if (typeof report.warning !== 'boolean') throw Error('候选检查未返回有效结果');
+      if (report.warning && !confirm('候选配置通过检查，但有来源或回退警告。仍要保存？')) { message('未写入配置。'); return; }
+      message('检查通过，正在保存…');
+      install(JSON.parse(await rpc('save',loadedTarget,request)),'network');
+      message('全局 IP 策略已保存 · 需在总览重启核心生效。' + (dirty() || home.dirty ? '其他页草稿已保留。' : ''));
+    } catch (error) { message(error.message, true); }
+    finally { setBusy(false); }
+  });
   function updateControls() {
     // The count line states the scope of the bulk buttons: they act on every
     // matched result, painted or not; the flowing-light strip marks an active
     // search or category so the two never read as "all apps".
     const filtered = visible.length !== apps.length;
     const counts = {apps: changes.size ? `已选 ${selected.size} / ${apps.length} · 未保存 ${changes.size} 项`
+      : studio.dirty('apps') ? `已选 ${selected.size} / ${apps.length} · 内网限制未保存`
       : filtered ? `匹配 ${visible.length} 项 · 已选 ${selected.size}` : `已选 ${selected.size} / ${apps.length}`,
       rules:`${studio.policy.rules.length} 条规则`, groups:`${studio.policy.groups.length} 个自定义分组`};
     for (const id of Object.keys(counts)) {
@@ -462,6 +500,7 @@
     $('visible-count').textContent = !revision ? '未载入'
       : filtered ? `匹配 ${visible.length} 项 · 已选 ${selected.size} / ${apps.length}` : `已选 ${selected.size} / ${apps.length}`;
     $('apps-bulk').classList.toggle('filtered', revision && filtered);
+    syncNetwork();
   }
   function choose(name, value) {
     if (value) selected.add(name); else selected.delete(name);
@@ -482,13 +521,70 @@
       const pkg = document.createElement('small'); pkg.textContent = app.packageName;
       const badge = document.createElement('span'); badge.className = 'app-badge';
       badge.textContent = !app.installed ? '未找到' : app.isSystem === true ? '系统' : app.isSystem === false ? '用户' : '';
-      label.title = app.packageName + (app.users.length ? ' · Android 用户 ' + app.users.join('、') : '') + (!app.installed ? ' · 保留原选择，可手动取消' : '');
+      // Managed-app markers, mirroring the network layer. The FakeIP marker
+      // states a configuration expectation, never proof of the running
+      // core: the package is currently taken over (the saved include
+      // list), a user split file is loaded, the custom policy is enabled
+      // and the first pure package rule lands on a live selector. A
+      // fallback or complete-config target, an unmanaged package, a
+      // disabled policy and a direct or reject first hit never mark. The
+      // LAN switch below keeps its own rule: taken over, and the first
+      // pure package rule is not an explicit direct or reject hit.
+      const nx = studio.appNetwork(app.packageName);
+      const stacks = loadedTarget === 'custom' && !standalone;
+      const managed = original.has(app.packageName);
+      const forced = nx?.forced && stacks && managed;
+      if (forced) {
+        const fake = document.createElement('span'); fake.className = 'app-badge app-fakeip';
+        fake.textContent = '自动 FakeIP';
+        title.append(fake);
+      }
+      label.title = app.packageName + (app.users.length ? ' · Android 用户 ' + app.users.join('、') : '') + (!app.installed ? ' · 保留原选择，可手动取消' : '')
+        + (forced ? ' · 按当前配置预期自动经 FakeIP 解析，非运行时证明' : '');
+      // The switch exists only for packages the core actually takes over
+      // (the saved include list) in a user split file, and only when the
+      // first pure package rule is not an explicit direct or reject hit - a
+      // plain managed package with no rule at all keeps it too. An
+      // unmanaged legacy follow app never shows one.
+      let lan = null;
+      if (nx?.lanAllowed && stacks && managed) {
+        // A span, never a nested label: one tap on 限制内网 toggles only
+        // this restriction - the row's takeover checkbox stays untouched -
+        // and the wording says plainly that checking it means restricting
+        // LAN access. Works for legacy apps[].lan and the independent
+        // network.lan_packages store alike.
+        lan = document.createElement('span'); lan.className = 'app-lan' + (nx?.lan ? ' on' : '');
+        const box = document.createElement('input'); box.type = 'checkbox'; box.checked = nx?.lan === true;
+        box.setAttribute('aria-label','限制 '+app.label+' 访问局域网');
+        box.addEventListener('change', () => {
+          if (busy || !revision) { box.checked = !!studio.appNetwork(app.packageName)?.lan; return; }
+          if (!studio.setLan(app.packageName, box.checked)) { box.checked = false; return; }
+          lan.classList.toggle('on', box.checked);
+          message('内网限制草稿已更新，点「保存」写入。');
+        });
+        lan.addEventListener('click', event => {
+          // Tapping the checkbox itself already toggled it natively and
+          // fired one change: never flip it a second time, just keep the
+          // tap from reaching the row's takeover label. Tapping the text
+          // has no native toggle, so it flips the box by hand.
+          if (event.target === box) { event.stopPropagation(); return; }
+          event.preventDefault(); event.stopPropagation();
+          box.checked = !box.checked;
+          box.dispatchEvent(new window.Event('change'));
+        });
+        lan.append(box, document.createTextNode('限制内网'));
+      }
       const icon = document.createElement('img'); icon.className = 'app-icon'; icon.alt = ''; icon.width = 32; icon.height = 32;
       icon.loading = 'lazy'; icon.decoding = 'async';
       icon.src = app.installed && window.ksu ? 'ksu://icon/' + encodeURIComponent(app.packageName) : 'app-placeholder.svg';
       icon.addEventListener('error', () => { if (!icon.src.endsWith('app-placeholder.svg')) icon.src = 'app-placeholder.svg'; });
       input.setAttribute('aria-label','接管 '+app.label);
-      title.append(badge); text.append(title, pkg); label.append(input, text, icon);
+      title.append(badge); text.append(title, pkg);
+      // The icon keeps its DOM slot before the LAN switch: the visual
+      // order comes from flex order (the icon is order:-1), so untouched
+      // row-shape consumers keep working.
+      label.append(input, text, icon);
+      if (lan) label.append(lan);
       return { label, input };
   }
   // Only attach the visible rows and a short buffer. Retain overlapping rows and their icons.
@@ -514,6 +610,19 @@
       }
       next = row.label;
     }
+  }
+  // Drop every painted row so the next paint recomputes the app-page
+  // markers from the current revision; the scroll position stays.
+  function rebuildRows() {
+    for (const row of rows.values()) row.label.remove();
+    rows.clear();
+    filterApps(false);
+  }
+  // The FakeIP markers need the stock template projection: fetch it once
+  // per loaded revision and repaint when it lands. A missing projection
+  // only leaves the template tier out, never blocking the page.
+  function loadRoutes() {
+    studio.readRoutes().then(() => { if (loadedTarget === $('target').value) rebuildRows(); }, () => {});
   }
   function filterApps(resetScroll = true) {
     searchPending = false;
@@ -553,7 +662,10 @@
     // Custom policy groups are selectable home outbounds; keep catalogs fresh
     // after a policy save, switch or restore without touching home drafts.
     if (!scope || scope === 'groups' || scope === 'enabled') home.refreshOutbounds();
-    if (!scope || scope === 'apps') filterApps(false);
+    // Every commit can move the app-page markers - rules, legacy apps or
+    // the master switch - so the virtualized rows always rebuild from the
+    // committed revision instead of keeping stale badges.
+    rebuildRows();
   }
   async function load(refresh = false) {
     if (busy || home.busy) { $('target').value = loadedTarget; return; }
@@ -589,7 +701,7 @@
       $('path').textContent = target === 'custom' ? '/data/adb/sh_singbox_test/config/include-packages.json' : '/data/adb/sh_singbox_test/defaults/config/include-packages.json';
       message('');
     } catch (error) { apps = []; revision = ''; selected = new Set(); original = new Set(); $('source').textContent = '未载入'; message(error.message, true); }
-    finally { setBusy(false); filterApps(); if (page === 'subscriptions') await subs.open(); if (page === 'overview') loadShared(); }
+    finally { setBusy(false); filterApps(); if (page === 'apps') loadRoutes(); if (page === 'subscriptions') await subs.open(); if (page === 'overview') loadShared(); }
   }
   async function directSave(scope) {
     const toggle = scope === 'rules';
@@ -600,6 +712,7 @@
       return;
     }
     const request = {revision};
+    let mode = toggle ? 'toggle' : 'save-apps';
     if (toggle) {
       if (enabled === studio.policy.enabled) return;
       request.enabled = enabled;
@@ -607,10 +720,16 @@
       if (!pageDirty('apps')) return;
       if (!selected.size && !confirm('白名单为空会关闭本机 App 的 eBPF 接管；共享网络接管不受影响。确认保存空名单？')) return;
       request.packages = [...selected].sort();
+      // A LAN switch draft travels inside the policy: the selection-only
+      // save-apps op merges nothing but packages, so whenever the apps
+      // section is dirty (a LAN draft, never a rules-page edit) the
+      // selection plus the LAN flags - and nothing else - go through the
+      // validated save op instead.
+      if (studio.dirty('apps')) { mode = 'save'; request.policy = studio.candidate('apps'); }
     }
     setBusy(true); message(toggle ? '正在保存自定义策略开关…' : '正在保存白名单…');
     try {
-      const saved = JSON.parse(await rpc(toggle ? 'toggle' : 'save-apps', loadedTarget, request));
+      const saved = JSON.parse(await rpc(mode, loadedTarget, request));
       if (toggle && saved.policy?.enabled !== enabled) throw Error('未确认开关状态，请重新读取。');
       // The switch commits only enabled, never the rules draft.
       install(saved,toggle ? 'enabled' : scope);
@@ -744,7 +863,7 @@
       if (page === 'overview' && !switching) { showStatus(); loadShared(); }
       if (revision || paused(page)) message('');
       if (page==='subscriptions') { subs.open(); if (!switching) showStatus(); }
-      if (page === 'apps') paintRows();
+      if (page === 'apps') { loadRoutes(); paintRows(); }
       if (page === 'groups') studio.renderGroups();
       if (direction) {
         animation?.finish();

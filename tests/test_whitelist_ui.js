@@ -8,7 +8,7 @@ const core = require('../test-module-src/webroot/whitelist-core.js');
 const webroot = path.join(__dirname, '../test-module-src/webroot');
 const revision = 'a'.repeat(64), nextRevision = 'b'.repeat(64);
 
-function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missing.app'], legacyApps = [], rules = [], routes = {template:{rules:[]},state:'unavailable'}, failRead = false, failHomeRead = false, failHomeReadAfter = Infinity, failSave = false, failCheck = false, empty = false, homeRoutes = [], homeEnabled = true, homeOutbounds = ['direct'], traffic = false } = {}) {
+function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missing.app'], legacyApps = [], rules = [], routes = {template:{rules:[]},state:'unavailable'}, failRead = false, failHomeRead = false, failHomeReadAfter = Infinity, failSave = false, failCheck = false, empty = false, homeRoutes = [], homeEnabled = true, homeOutbounds = ['direct'], traffic = false, network = null } = {}) {
   // Mirrors build-studio.py: the traffic and link widgets only exist in the
   // rendered module, injected into whitelist.js and index.html at build time.
   const trafficWiring = source => {
@@ -65,6 +65,7 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
   const f0 = arguments[0] || {};
   const pendingUpdates = [];
   const policy = {version:1,enabled:true,groups:[],apps:legacyApps,rules};
+  if (network) policy.network = network;
   const saved = new Map();
   const catalog = {providers:[{tag:'self',enabled:true}],groups:[{tag:'direct',type:'direct',sources:[]},{tag:'主组',type:'selector',sources:['self'],include:'东京'}],ruleSets:['demo']};
   if (arguments[0]?.studio) {
@@ -892,8 +893,12 @@ test('app picker alone compares first pure package policy, template and runtime,
   const rules=[{id:'custom',name:'币安',enabled:true,priority:'high',type:'package_name',values:[packages[0]],target:{kind:'builtin',tag:'主组'}}];
   const routes={template,state:'running',runtime:{included:packages,rules:[{packages:[packages[0]],outbound:'主组'},...template.rules]}};
   const f=fixture({packages,rules,routes}); await loaded(f); const e=f.elements;
+  // The app page prefetches the template projection once per revision for
+  // the FakeIP markers; the rule editor itself still reads nothing until a
+  // package rule type is chosen.
+  const seen=f.commands.length;
   e['rules-tab'].click(); assert.doesNotMatch(e.rules.textContent,/AI|com.example.keep/);
-  e['add-rule'].click(); assert.ok(!f.commands.some(c=>c.includes('app-routes.sh')));
+  e['add-rule'].click(); assert.ok(f.commands.slice(seen).every(c => !c.includes('app-routes.sh')));
   e['rule-type'].value='package_name'; await e['rule-type'].fire('change'); await new Promise(resolve=>setTimeout(resolve,0));
   const list=e['rule-app-list'], scope=e['rule-app-filter'];
   assert.match(e['rule-app-info'].textContent,/已对照/);
@@ -1011,10 +1016,30 @@ test('replace referenced selector for domain and package rules without changing 
 test('old overrides are managed in Rules and survive independent whitelist saves', async () => {
   const legacyApps=[{package:'com.example.keep',mode:'follow'}];
   const f=fixture({legacyApps}); await loaded(f); const e=f.elements;
+  // A selection-only save keeps using save-apps, so the legacy override
+  // never rides or drops out of that request.
+  e['select-visible'].click(); await e['apps-save'].fire('click');
+  assert.ok(f.commands.some(c => c.includes("'save-apps' 'custom'")));
+  assert.deepEqual(f.saves[0].policy.apps,legacyApps);
+  // Deleting the legacy override is a rules draft: it lights the rules
+  // save only, and the apps save neither carries nor reverts it.
   await e['rules-tab'].fire('click'); action(e.rules,'删除'); assert.ok(!e['rules-dirty'].hidden);
-  e['apps-tab'].click(); assert.ok(e['apps-save'].disabled); e['select-visible'].click(); await e['apps-save'].fire('click');
-  assert.deepEqual(f.saves[0].policy.apps,legacyApps); assert.ok(!e['rules-dirty'].hidden);
-  e['rules-tab'].click(); await e['rules-save'].fire('click'); assert.deepEqual(f.saves[1].policy.apps,[]);
+  e['apps-tab'].click(); assert.ok(e['apps-save'].disabled);
+  // A LAN draft lights the apps save; committing it keeps the deletion
+  // draft at home and sends the committed record untouched.
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const lan=row('org.missing.app').querySelector('.app-lan input');
+  lan.checked=true; await lan.fire('change');
+  assert.ok(!e['apps-save'].disabled);
+  await e['apps-save'].fire('click');
+  assert.deepEqual(f.saves[1].policy.apps,legacyApps);
+  assert.deepEqual(f.saves[1].policy.network,{lan_packages:['org.missing.app']});
+  assert.ok(!e['rules-dirty'].hidden, 'the deletion draft survives the apps save');
+  // The rules save then commits the deletion without touching the LAN.
+  await e['rules-tab'].fire('click'); await e['rules-save'].fire('click');
+  assert.deepEqual(f.saves[2].policy.apps,[]);
+  assert.deepEqual(f.saves[2].policy.network,{lan_packages:['org.missing.app']});
+  assert.ok(e['rules-dirty'].hidden && e['apps-save'].disabled);
 });
 test('rules page partitions, counts, status chips and stowed actions', async () => {
   const legacyApps=[{package:'com.example.keep',mode:'follow'},{package:'android',mode:'custom',target:{kind:'builtin',tag:'主组'}}];
@@ -1442,6 +1467,45 @@ test('standard fragment filenames select template import and confirm before uplo
   assert.ok(!f.calls.sub && !f.calls.full);
 });
 
+test('Clash YAML and YML files import with no accept filter and kept restrictions',async()=>{
+  const f=fixture();await loaded(f);const e=f.elements;
+  await e['subscriptions-tab'].fire('click');
+  // No accept attribute: Android file choosers must not grey out .yml files
+  // by MIME; the JS extension whitelist below still bounds the selection.
+  assert.ok(!e['sub-file'].hasAttribute('accept'));
+  assert.match(e['sub-node-help'].textContent,/Clash 配置的 proxies/);
+  const clash='# Clash 导出\nproxies:\n  - {name: us, type: socks5, server: 192.0.2.1, port: 8388}\n';
+  const pick=(name)=>{const file=new f.window.File([clash],name,{type:''});
+    Object.defineProperty(e['sub-file'],'files',{value:[file],configurable:true,writable:true});
+    return e['sub-file'].fire('change');};
+  for (const ext of ['yaml','yml']) {
+    e['sub-name'].value='Clash '+ext;
+    await pick('clash.'+ext);
+    await e['sub-add'].fire('click');
+    assert.equal(f.calls.sub.format,ext,'uploads the '+ext+' file as-is');
+    assert.equal(f.calls.sub.tag,'Clash '+ext);
+    assert.equal(f.calls.sub.size,Buffer.byteLength(clash));
+    assert.equal(Buffer.concat(f.calls.chunks).toString('utf8'),clash,'file bytes ride the chunks verbatim');
+    f.calls.chunks.length=0;
+  }
+  // Unrestricted picker, but the extension whitelist still rejects the rest.
+  e['sub-name'].value='bad';
+  await pick('nodes.exe');
+  await e['sub-add'].fire('click');
+  assert.match(e['sub-message'].textContent,/请选择 YAML、YML、TXT 或 JSON 文件。/);
+  assert.equal(f.calls.sub.tag,'Clash yml','no add request left for the rejected file');
+  // Complete-profile mode keeps its JSON-only restriction.
+  e['sub-full'].checked=true;await e['sub-full'].fire('change');
+  await pick('clash.yaml');
+  await e['sub-add'].fire('click');
+  assert.match(e['sub-message'].textContent,/完整配置请选择 JSON 文件。/);
+  e['sub-full'].checked=false;await e['sub-full'].fire('change');
+  // Fragment import keeps its fixed JSON filename whitelist.
+  e['sub-fragment'].checked=true;await e['sub-fragment'].fire('change');
+  await e['sub-add'].fire('click');
+  assert.match(e['sub-message'].textContent,/请选择支持的散装 JSON，保留原文件名。/);
+});
+
 test('built-in restore updates the template indicator without starting the core',async()=>{
   const f=fixture();await loaded(f);const e=f.elements;
   await e['subscriptions-tab'].fire('click');assert.ok(!e['sub-template'].hidden);
@@ -1600,4 +1664,413 @@ test('consecutive copy feedback clears on every entry; log entries copy by keybo
     const rule=css.slice(at,css.indexOf('}',at));
     assert.match(rule,new RegExp(`color: var\\(${variable}\\)`),selector+' uses the theme variable');
   }
+});
+
+test('overview network strategy drafts save, clear back to inheritance and reload', async () => {
+  const f=fixture({network:{ip_strategy:'ipv4_only'}});
+  await loaded(f); const e=f.elements;
+  await e['overview-tab'].fire('click');
+  const select=e['network-strategy'], save=e['network-save'];
+  assert.ok(!select.disabled && select.value==='ipv4_only');
+  assert.ok(save.disabled, 'a committed draft must not be saveable again');
+  assert.match(e['network-hint'].textContent,/不叠加/);
+  assert.ok(f.commands.every(c => !c.includes("'check' 'custom'")), 'reading state never sends drafts');
+  // Draft through check + save, exactly like the rules/groups editors.
+  select.value='prefer_ipv6'; await select.fire('change');
+  assert.ok(!save.disabled);
+  await save.fire('click');
+  assert.equal(f.saves.at(-1).policy.network.ip_strategy,'prefer_ipv6');
+  assert.equal(f.checks.at(-1).policy.network.ip_strategy,'prefer_ipv6');
+  assert.deepEqual(f.checks.at(-1).policy.apps,[]);
+  assert.ok(save.disabled, 'the save commits the draft');
+  assert.equal(select.value,'prefer_ipv6');
+  // Restoring inheritance deletes the field instead of writing prefer_ipv4
+  // and must not overwrite any other section.
+  select.value=''; await select.fire('change');
+  assert.ok(!save.disabled);
+  await save.fire('click');
+  assert.ok(!('network' in f.saves.at(-1).policy));
+  // Reload after the clear keeps the strategy field absent.
+  await e.reload.fire('click'); await loaded(f);
+  await e['overview-tab'].fire('click');
+  assert.equal(e['network-strategy'].value,'');
+  assert.ok(e['network-save'].disabled);
+});
+
+test('network strategy locks on a complete config and the defaults template', async () => {
+  const f=fixture({network:{ip_strategy:'ipv4_only'}});
+  await loaded(f); const e=f.elements;
+  await e['overview-tab'].fire('click');
+  // Complete-config profile: paused like every other policy editor.
+  f.calls.runtime='on running 28 15 10 0 selected=complete\n';
+  await e['refresh-status'].fire('click'); await loaded(f);
+  assert.ok(e['network-strategy'].disabled && e['network-save'].disabled);
+  assert.match(e['network-hint'].textContent,/完整配置/);
+  f.calls.runtime='on running 28 15 10 0\n';
+  await e['refresh-status'].fire('click'); await loaded(f);
+  assert.ok(!e['network-strategy'].disabled);
+  // The defaults template never stacks the strategy: readable but locked.
+  e.target.value='defaults'; await e.target.fire('change'); await loaded(f);
+  await e['overview-tab'].fire('click');
+  assert.equal(e['network-strategy'].value,'ipv4_only');
+  assert.ok(e['network-strategy'].disabled && e['network-save'].disabled);
+  assert.match(e['network-hint'].textContent,/兜底/);
+  assert.ok(f.commands.every(c => !c.includes("'check' 'defaults'")), 'locked targets never check drafts');
+});
+
+test('managed app rows mark automatic FakeIP and save LAN drafts with the policy', async () => {
+  const f=fixture({packages:['com.example.keep','com.example.system','org.missing.app'],
+    legacyApps:[
+    {package:'com.example.keep',mode:'override',target:{kind:'builtin',tag:'主组'}},
+    {package:'com.example.system',mode:'follow'},
+    {package:'org.missing.app',mode:'override',target:{kind:'builtin',tag:'direct'}}]});
+  await loaded(f); const e=f.elements;
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  // Only an override onto a live selector group is forced onto FakeIP.
+  assert.equal(row('com.example.keep').querySelector('.app-fakeip').textContent,'自动 FakeIP');
+  assert.ok(!row('com.example.system').querySelector('.app-fakeip'));
+  assert.ok(!row('org.missing.app').querySelector('.app-fakeip'));
+  // The LAN switch exists for taken-over follow apps and proxy overrides
+  // only; the direct override and any unmanaged package never get one.
+  assert.ok(row('com.example.keep').querySelector('.app-lan input'));
+  assert.ok(row('com.example.system').querySelector('.app-lan input'));
+  assert.ok(!row('org.missing.app').querySelector('.app-lan input'));
+  // Toggling LAN only stages a draft; the selection checkbox stays untouched.
+  const before=e.count.textContent;
+  const box=row('com.example.system').querySelector('.app-lan input');
+  box.checked=true; await box.fire('change');
+  assert.ok(!e['apps-save'].disabled);
+  assert.match(e.count.textContent,/内网限制未保存/);
+  await e['apps-save'].fire('click');
+  const sent=f.saves.at(-1);
+  assert.deepEqual(sent.policy.apps,[
+    {package:'com.example.keep',mode:'override',target:{kind:'builtin',tag:'主组'}},
+    {package:'com.example.system',mode:'follow',lan:true},
+    {package:'org.missing.app',mode:'override',target:{kind:'builtin',tag:'direct'}}]);
+  assert.ok(sent.packages.includes('com.example.keep'));
+  assert.ok(f.commands.some(c => c.includes("'save' 'custom'")), 'LAN drafts go through the validated save op');
+  assert.ok(e['apps-save'].disabled);
+  // Undo cleanup: a fresh LAN draft is discarded on reload.
+  const again=row('com.example.system').querySelector('.app-lan input');
+  again.checked=false; await again.fire('change');
+  assert.ok(!e['apps-save'].disabled);
+  await e.reload.fire('click'); await loaded(f);
+  assert.ok(f.confirmations.some(t => t.includes('放弃')));
+  assert.ok(e['apps-save'].disabled);
+  assert.ok(row('com.example.system').querySelector('.app-lan input').checked);
+  assert.equal(before,'已选 3 / 3','the selection never moved while toggling LAN');
+});
+
+test('FakeIP markers follow the first pure package rule, not the legacy apps alone', async () => {
+  const f=fixture({
+    packages:['com.example.keep','com.example.system','com.missing.late','org.missing.app'],
+    rules:[
+      {id:'r1',name:'指定',enabled:true,priority:'high',type:'package_name',values:['com.example.keep'],target:{kind:'builtin',tag:'主组'}},
+      {id:'r2',name:'直连',enabled:true,priority:'high',type:'package_name',values:['com.example.system'],target:{kind:'builtin',tag:'direct'}}],
+    routes:{template:{rules:[
+      {packages:['com.example.system'],outbound:'主组'},
+      {packages:['com.missing.late'],outbound:null},{packages:['com.missing.late'],outbound:'主组'},
+      {packages:['org.missing.app'],outbound:'主组'}]},state:'unavailable'}});
+  await loaded(f); await new Promise(r=>setTimeout(r,0));
+  const e=f.elements;
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  // A real package rule onto a live selector marks the app with empty
+  // legacy apps; no app record is created anywhere.
+  assert.ok(row('com.example.keep').querySelector('.app-fakeip'));
+  assert.match(row('com.example.keep').title,/非运行时证明/);
+  // The stock template projection counts for managed packages without
+  // rules or app records, uninstalled rows included.
+  assert.ok(row('org.missing.app').querySelector('.app-fakeip'));
+  // An earlier direct hit preempts the template selector: never marked.
+  assert.ok(!row('com.example.system').querySelector('.app-fakeip'));
+  // A reject first hit does not fall through to the later selector.
+  assert.ok(!row('com.missing.late').querySelector('.app-fakeip'));
+  assert.equal([...e.apps.children].filter(r=>r.querySelector('.app-fakeip')).length,2);
+  assert.deepEqual(f.saves.map(s=>s.policy.apps),[]);
+  assert.ok(!f.commands.some(c=>c.includes("'save'")), 'markers are read-only, never saved');
+});
+
+test('FakeIP markers need the package actually taken over', async () => {
+  const f=fixture({rules:[
+    {id:'r1',name:'未接管',enabled:true,priority:'high',type:'package_name',values:['com.example.system'],target:{kind:'builtin',tag:'主组'}},
+    {id:'r2',name:'已接管',enabled:true,priority:'high',type:'package_name',values:['org.missing.app'],target:{kind:'builtin',tag:'主组'}}]});
+  await loaded(f); await new Promise(r=>setTimeout(r,0));
+  const e=f.elements;
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  // com.example.system is installed but not in the include list: never marked.
+  assert.ok(!row('com.example.system').querySelector('.app-fakeip'));
+  // A taken-over package still in the config is marked even uninstalled.
+  assert.ok(row('org.missing.app').querySelector('.app-fakeip'));
+  // Selecting it right away keeps it unmarked: the marker follows the
+  // saved include list until the save commits.
+  const box=row('com.example.system').children[0];
+  box.checked=true; await box.fire('change');
+  assert.ok(!row('com.example.system').querySelector('.app-fakeip'));
+});
+
+test('FakeIP markers stay off for a disabled policy, the fallback target and complete configs', async () => {
+  const rules=[{id:'r1',name:'指定',enabled:true,priority:'high',type:'package_name',values:['com.example.keep'],target:{kind:'builtin',tag:'主组'}}];
+  const row=e => pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  {
+    const f=fixture({rules}); await loaded(f); const e=f.elements;
+    assert.ok(row(e)('com.example.keep').querySelector('.app-fakeip'));
+    e['rules-tab'].click();
+    const master=e['policy-enabled'];
+    master.checked=false; await master.fire('change');
+    assert.equal(f.saves.at(-1).policy.enabled,false);
+    await e['apps-tab'].fire('click');
+    assert.ok(!row(e)('com.example.keep').querySelector('.app-fakeip'));
+  }
+  {
+    const f=fixture({rules}); await loaded(f); const e=f.elements;
+    assert.ok(row(e)('com.example.keep').querySelector('.app-fakeip'));
+    e.target.value='defaults'; await e.target.fire('change'); await loaded(f);
+    // The same rule exists in the fallback snapshot but never stacks there.
+    assert.ok(!row(e)('com.example.keep').querySelector('.app-fakeip'));
+  }
+  {
+    const f=fixture({rules}); await loaded(f); const e=f.elements;
+    assert.ok(row(e)('com.example.keep').querySelector('.app-fakeip'));
+    f.calls.runtime='on running 28 15 10 0 selected=complete\n';
+    await e['refresh-status'].fire('click'); await loaded(f);
+    await e['apps-tab'].fire('click');
+    assert.ok(e['apps-panel'].hidden && !e['complete-hint'].hidden);
+    await e.reload.fire('click'); await loaded(f);
+    assert.ok(e['apps-panel'].hidden);
+    assert.ok(![...e.apps.children].some(r => r.querySelector('.app-fakeip')));
+  }
+});
+
+test('independent LAN switches cover plain managed packages and commit only the list', async () => {
+  const rule={id:'r1',name:'指定',enabled:true,priority:'high',type:'package_name',values:['com.example.keep'],target:{kind:'builtin',tag:'主组'}};
+  const f=fixture({rules:[rule],
+    routes:{template:{rules:[{packages:['org.missing.app'],outbound:'主组'}]},state:'unavailable'}});
+  await loaded(f); await new Promise(r=>setTimeout(r,0));
+  const e=f.elements;
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  // Plain managed packages (rule-targeted and template-routed alike) get
+  // the switch with no legacy app record; the unmanaged row never does.
+  assert.ok(row('com.example.keep').querySelector('.app-lan input'));
+  assert.ok(row('org.missing.app').querySelector('.app-lan input'));
+  assert.ok(!row('com.example.system').querySelector('.app-lan input'));
+  // Draft a rule and an unsaved strategy: neither may ride the app save.
+  e['rules-tab'].click(); e['add-rule'].click();
+  e['entry-name'].value='草稿'; e['rule-values'].value='example.org';
+  e['target-choice'].value='b:主组'; e.accept.click();
+  await e['overview-tab'].fire('click');
+  e['network-strategy'].value='prefer_ipv6'; await e['network-strategy'].fire('change');
+  await e['apps-tab'].fire('click');
+  const box=row('com.example.keep').querySelector('.app-lan input');
+  box.checked=true; await box.fire('change');
+  assert.match(e.count.textContent,/内网限制未保存/);
+  await e['apps-save'].fire('click');
+  const sent=f.saves.at(-1);
+  // Only the list and the LAN entry: no follow record, no rule draft and
+  // no unsaved strategy travel with the app save.
+  assert.deepEqual(sent.policy.apps,[]);
+  assert.deepEqual(sent.policy.rules,[rule]);
+  assert.deepEqual(sent.policy.network,{lan_packages:['com.example.keep']});
+  assert.ok(sent.packages.includes('com.example.keep'));
+  // Undo on reload: the saved restriction stays, the drafts are discarded.
+  await e.reload.fire('click'); await loaded(f);
+  assert.ok(f.confirmations.some(t => t.includes('放弃')));
+  assert.ok(row('com.example.keep').querySelector('.app-lan input').checked);
+  assert.ok(!row('org.missing.app').querySelector('.app-lan input').checked);
+  assert.equal(e['network-strategy'].value,'');
+});
+
+test('LAN and strategy coexist in one network field across saves and reloads', async () => {
+  const f=fixture({
+    packages:['com.example.keep','com.example.system','org.missing.app'],
+    network:{ip_strategy:'ipv4_only',lan_packages:['com.example.keep']},
+    legacyApps:[{package:'com.example.system',mode:'follow'}],
+    rules:[{id:'r1',name:'指定',enabled:true,priority:'high',type:'package_name',values:['com.example.keep'],target:{kind:'builtin',tag:'主组'}}]});
+  await loaded(f); await new Promise(r=>setTimeout(r,0));
+  const e=f.elements;
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  assert.equal(e['network-strategy'].value,'ipv4_only');
+  assert.ok(row('com.example.keep').querySelector('.app-lan input').checked);
+  assert.ok(!row('com.example.system').querySelector('.app-lan input').checked);
+  // Turning the stored entry off keeps the strategy; the legacy follow
+  // flag stays in apps[].lan, not in the independent store.
+  const keep=row('com.example.keep').querySelector('.app-lan input');
+  keep.checked=false; await keep.fire('change');
+  const system=row('com.example.system').querySelector('.app-lan input');
+  system.checked=true; await system.fire('change');
+  await e['apps-save'].fire('click');
+  const sent=f.saves.at(-1);
+  assert.deepEqual(sent.policy.network,{ip_strategy:'ipv4_only'});
+  assert.deepEqual(sent.policy.apps,[{package:'com.example.system',mode:'follow',lan:true}]);
+  // Clearing inheritance (strategy save) commits the strategy field alone:
+  // the fresh LAN draft never rides that request and stays unsaved.
+  await e['apps-tab'].fire('click');
+  const reKeep=row('com.example.keep').querySelector('.app-lan input');
+  reKeep.checked=true; await reKeep.fire('change');
+  await e['overview-tab'].fire('click');
+  e['network-strategy'].value=''; await e['network-strategy'].fire('change');
+  await e['network-save'].fire('click');
+  assert.equal(f.saves.at(-1).policy.network,undefined);
+  assert.ok(e['network-save'].disabled,'the strategy committed and nothing else is pending');
+  // The LAN draft survived the strategy save, still staged.
+  await e['apps-tab'].fire('click');
+  assert.ok(row('com.example.keep').querySelector('.app-lan input').checked);
+  assert.ok(!e['apps-save'].disabled);
+  // Reload discards it: the committed state reloads verbatim.
+  await e.reload.fire('click'); await loaded(f);
+  assert.ok(f.confirmations.some(t => t.includes('放弃')));
+  await e['overview-tab'].fire('click');
+  assert.equal(e['network-strategy'].value,'');
+  await e['apps-tab'].fire('click');
+  assert.ok(!row('com.example.keep').querySelector('.app-lan input').checked);
+  assert.ok(row('com.example.system').querySelector('.app-lan input').checked);
+});
+
+test('the rules save neither carries nor overwrites LAN drafts', async () => {
+  const f=fixture({packages:['com.example.keep','com.example.system','org.missing.app'],
+    legacyApps:[{package:'com.example.system',mode:'follow'}],
+    network:{ip_strategy:'ipv4_only',lan_packages:['com.example.keep']}});
+  await loaded(f); await new Promise(r=>setTimeout(r,0));
+  const e=f.elements;
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  // Drafts on both stores at once: a flag on the legacy record and a new
+  // independent entry, plus a rule draft on the rules page.
+  const system=row('com.example.system').querySelector('.app-lan input');
+  system.checked=true; await system.fire('change');
+  const plain=row('org.missing.app').querySelector('.app-lan input');
+  plain.checked=true; await plain.fire('change');
+  await e['rules-tab'].fire('click');
+  e['add-rule'].click();
+  e['entry-name'].value='草稿'; e['rule-values'].value='example.org';
+  e['target-choice'].value='b:主组'; e.accept.click();
+  await e['rules-save'].fire('click');
+  const sent=f.saves.at(-1);
+  assert.ok(sent.policy.rules.some(r => r.name==='草稿'));
+  assert.deepEqual(sent.policy.apps,[{package:'com.example.system',mode:'follow'}]);
+  assert.deepEqual(sent.policy.network,{ip_strategy:'ipv4_only',lan_packages:['com.example.keep']});
+  // The LAN drafts survived the rules save, still staged and unsaved.
+  await e['apps-tab'].fire('click');
+  assert.ok(row('com.example.system').querySelector('.app-lan input').checked);
+  assert.ok(row('org.missing.app').querySelector('.app-lan input').checked);
+  assert.ok(!e['apps-save'].disabled);
+  await e['apps-save'].fire('click');
+  assert.deepEqual(f.saves.at(-1).policy.apps,[{package:'com.example.system',mode:'follow',lan:true}]);
+  assert.deepEqual(f.saves.at(-1).policy.network,{ip_strategy:'ipv4_only',lan_packages:['com.example.keep','org.missing.app']});
+});
+
+test('tapping the LAN control never toggles the row takeover checkbox', async () => {
+  const f=fixture();
+  await loaded(f); await new Promise(r=>setTimeout(r,0));
+  const e=f.elements;
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  // Empty apps, empty rules and no template hit: a plain taken-over
+  // package riding the default outbound still gets the switch, while the
+  // installed unmanaged package never does.
+  const takeover=row('com.example.keep').children[0];
+  const lan=row('com.example.keep').querySelector('.app-lan'), box=lan.querySelector('input');
+  assert.ok(takeover.checked && !box.checked);
+  assert.ok(!row('com.example.system').querySelector('.app-lan'));
+  assert.ok(row('org.missing.app').querySelector('.app-lan'));
+  assert.equal(lan.textContent,'限制内网');
+  // A real tap on the checkbox itself: one native toggle and one change,
+  // with no second flip from the wrapper and no takeover flip.
+  box.click();
+  assert.ok(box.checked && takeover.checked);
+  assert.ok(!e['apps-save'].disabled);
+  assert.match(e.message.textContent,/内网限制草稿/);
+  assert.equal(row('com.example.keep').querySelector('.app-lan').className,'app-lan on');
+  // A tap on the text: exactly one flip, still no takeover flip, and the
+  // reverted draft leaves the page clean again.
+  lan.click();
+  assert.ok(!box.checked && takeover.checked && e['apps-save'].disabled);
+  assert.equal(lan.className,'app-lan');
+});
+
+test('the network strategy survives selection-only and LAN saves without being rewritten', async () => {
+  const f=fixture({packages:['com.example.keep','com.example.system'],
+    network:{ip_strategy:'ipv4_only'},legacyApps:[{package:'com.example.system',mode:'follow'}]});
+  await loaded(f); const e=f.elements;
+  // A selection-only save keeps using save-apps, so policy.json and its
+  // network field are never part of that request.
+  const keep=[...e.apps.children].find(r => r.querySelector('.app-text small').textContent==='com.example.keep');
+  const box=keep.children[0];
+  box.checked=false; await box.fire('change');
+  await e['apps-save'].fire('click');
+  assert.ok(f.commands.some(c => c.includes("'save-apps' 'custom'")));
+  assert.ok(!f.commands.some(c => c.includes("'save' 'custom'")), 'a selection-only save must not rewrite the policy');
+  assert.equal(f.saves.at(-1).policy.network.ip_strategy,'ipv4_only');
+  assert.equal(e['network-strategy'].value,'ipv4_only');
+  // A LAN save rides the whole policy: the committed strategy stays.
+  const lan=[...e.apps.children].find(r => r.querySelector('.app-text small').textContent==='com.example.system').querySelector('.app-lan input');
+  lan.checked=true; await lan.fire('change');
+  await e['apps-save'].fire('click');
+  assert.equal(f.saves.at(-1).policy.network.ip_strategy,'ipv4_only');
+  assert.deepEqual(f.saves.at(-1).policy.apps,[{package:'com.example.system',mode:'follow',lan:true}]);
+  // The LAN draft also drives the pending marker while staged.
+  const re=[...e.apps.children].find(r => r.querySelector('.app-text small').textContent==='com.example.system').querySelector('.app-lan input');
+  re.checked=false; await re.fire('change');
+  assert.ok(!e['apps-save'].disabled);
+  re.checked=true; await re.fire('change');
+  assert.ok(e['apps-save'].disabled);
+});
+
+test('rules, LAN restrictions and the strategy coexist through the whole save chain', async () => {
+  const f=fixture({packages:['com.example.keep','com.example.system','org.missing.app']});
+  await loaded(f); await new Promise(r=>setTimeout(r,0));
+  const e=f.elements;
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  // 1. Rules page: create a real package rule onto the live selector group.
+  await e['rules-tab'].fire('click');
+  e['add-rule'].click();
+  e['rule-type'].value='package_name'; await e['rule-type'].fire('change'); await new Promise(r=>setTimeout(r,0));
+  e['rule-app-list'].querySelector('input[value="com.example.keep"]').click();
+  e['target-choice'].value='b:主组'; e.accept.click();
+  await e['rules-save'].fire('click');
+  const ruleSave=f.saves.at(-1).policy;
+  assert.equal(ruleSave.rules.length,1);
+  assert.equal(ruleSave.rules[0].type,'package_name');
+  assert.deepEqual(ruleSave.rules[0].values,['com.example.keep']);
+  assert.equal(ruleSave.rules[0].priority,'high');
+  assert.equal(ruleSave.rules[0].target.tag,'主组');
+  assert.deepEqual(ruleSave.apps,[]);
+  assert.equal(ruleSave.network,undefined);
+  // 2. Apps page: restrict the LAN of that now rule-proxied package.
+  await e['apps-tab'].fire('click');
+  const lan=row('com.example.keep').querySelector('.app-lan input');
+  lan.click();
+  assert.ok(lan.checked && row('com.example.keep').querySelector('.app-fakeip'));
+  await e['apps-save'].fire('click');
+  const lanSave=f.saves.at(-1).policy;
+  assert.deepEqual(lanSave.network,{lan_packages:['com.example.keep']});
+  assert.equal(lanSave.rules.length,1);
+  assert.deepEqual(lanSave.apps,[]);
+  // 3. Overview: the IPv4-only strategy save carries the committed LAN.
+  await e['overview-tab'].fire('click');
+  e['network-strategy'].value='ipv4_only'; await e['network-strategy'].fire('change');
+  await e['network-save'].fire('click');
+  const finalPolicy=f.saves.at(-1).policy;
+  assert.deepEqual(finalPolicy.network,{ip_strategy:'ipv4_only',lan_packages:['com.example.keep']});
+  assert.equal(finalPolicy.rules.length,1);
+  assert.deepEqual(finalPolicy.apps,[]);
+  // 4. Reload: all three stores come back verbatim and the page is clean.
+  await e.reload.fire('click'); await loaded(f);
+  assert.ok(f.confirmations.length===0,'a clean reload never asks to discard');
+  assert.ok(e['network-save'].disabled && e['rules-save'].disabled && e['apps-save'].disabled);
+  assert.equal(e['network-strategy'].value,'ipv4_only');
+  await e['rules-tab'].fire('click');
+  assert.match(e.rules.textContent,/指定 App → 主组/);
+  await e['apps-tab'].fire('click');
+  assert.ok(row('com.example.keep').querySelector('.app-lan input').checked);
+  // 5. The final saved policy passes the repository's real schema
+  // validator through the shipped yq binary - no core involved.
+  const {spawnSync}=require('node:child_process');
+  const os=require('node:os');
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'studio-lan-'));
+  try {
+    const file=path.join(tmp,'policy.json');
+    fs.writeFileSync(file,JSON.stringify(finalPolicy));
+    const check=spawnSync('/system/bin/sh',[
+      path.join(__dirname,'../test-module-src/scripts/validate-policy.sh'),
+      file, path.join(__dirname,'../assets/bin/yq')],{encoding:'utf8'});
+    assert.equal(check.status,0,`validate-policy.sh rejected the policy: ${check.stderr}`);
+  } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
 });

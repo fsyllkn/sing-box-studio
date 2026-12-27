@@ -90,6 +90,25 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
     }
     return index;
   }
+  // Shared read-only template projection (app-routes.sh) for the app-page
+  // FakeIP markers: fetched once per loaded revision, and only the
+  // template field ever feeds the markers - runtime data is for the app
+  // picker's live comparison, never for the markers, which state a
+  // configuration expectation instead of proof of the running core.
+  let routeShare = null, routeEpoch = 0, templateIndex = null;
+  function readRoutes() {
+    if (!routeShare) {
+      const epoch = routeEpoch;
+      routeShare = readAppRoutes().then(data => {
+        if (epoch === routeEpoch) templateIndex = routeIndex(data.template.rules);
+        return data;
+      }, error => {
+        if (epoch === routeEpoch) routeShare = null;
+        throw error;
+      });
+    }
+    return routeShare;
+  }
   function assignments(data, template) {
     const result = new Map();
     const target = t => t.kind === 'custom' ? data.groups.find(g=>g.id===t.id)?.name || '失效分组' : t.kind === 'reject' ? null : t.tag;
@@ -477,6 +496,10 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
   }
   function reset(data, directory) {
     policy = data || empty(); original = clone(policy);
+    // A new revision (switch, reload, restore) invalidates the template
+    // projection; a still-in-flight fetch from the previous revision must
+    // never land in the new one.
+    routeShare = null; templateIndex = null; routeEpoch++;
     directoryChanged(directory);
   }
   function directoryChanged(directory) {
@@ -525,16 +548,73 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
       }
     }
   }
+  // Each page owns exactly its own fields and never reports another page's
+  // draft. The overview (network) owns ip_strategy alone; the rules page
+  // owns policy.rules and the legacy apps records (their shape and very
+  // existence); the apps page owns the LAN state only - the independent
+  // network.lan_packages list plus the legacy apps[].lan flags (including
+  // clearing an old flag) - while the takeover list lives in whitelist.js.
   function dirty(section) {
     if (section==='groups' && JSON.stringify(policy.builtins)!==JSON.stringify(original.builtins)) return true;
-    return JSON.stringify(policy[section]) !== JSON.stringify(original[section]) || (section === 'rules' && dirty('apps'));
+    if (section === 'network')
+      return JSON.stringify(policy.network?.ip_strategy || null) !== JSON.stringify(original.network?.ip_strategy || null);
+    if (section === 'apps') {
+      // Records deleted by a rules-page draft are the rules page's change:
+      // compare the LAN flag only for records still standing in the draft.
+      const draftLan = new Map(policy.apps.map(a => [a.package, a.lan === true]));
+      return JSON.stringify(policy.network?.lan_packages || []) !== JSON.stringify(original.network?.lan_packages || []) ||
+        original.apps.some(a => draftLan.has(a.package) && draftLan.get(a.package) !== (a.lan === true));
+    }
+    if (section === 'rules')
+      return JSON.stringify(policy.rules) !== JSON.stringify(original.rules) ||
+        JSON.stringify(policy.apps.map(a => [a.package, a.mode, a.target])) !== JSON.stringify(original.apps.map(a => [a.package, a.mode, a.target]));
+    return JSON.stringify(policy[section]) !== JSON.stringify(original[section]);
   }
   // Overlay exactly one section on the last committed revision. A draft on
-  // another tab is never part of the request, even when it is malformed.
+  // another page never rides the request, even when it is malformed:
+  // - network: the strategy draft plus the committed LAN list; restoring
+  //   inheritance deletes the strategy field only, and an unsaved LAN draft
+  //   stays home.
+  // - rules: the rule draft plus the legacy record edits with the LAN flags
+  //   reset to their committed values.
+  // - apps: the LAN draft only - the records keep their committed shape
+  //   (a rules-page edit or deletion never travels) - paired with the
+  //   committed strategy.
   function candidate(section) {
+    const lanOf = list => new Map(list.map(a => [a.package, a.lan === true]));
+    if (section === 'network') {
+      const next = {...original};
+      const strategy = policy.network?.ip_strategy;
+      const lan = original.network?.lan_packages;
+      if (strategy || lan?.length) next.network = {...(strategy ? {ip_strategy: strategy} : {}), ...(lan?.length ? {lan_packages: lan} : {})};
+      else delete next.network;
+      return next;
+    }
     const next = {...original, [section]:policy[section]};
     if (section==='groups' && policy.builtins) next.builtins = policy.builtins;
-    if (section === 'rules') next.apps = policy.apps;
+    if (section === 'rules') {
+      const committedLan = lanOf(original.apps);
+      next.apps = policy.apps.map(a => {
+        const copy = {...a};
+        if (committedLan.get(a.package)) copy.lan = true; else delete copy.lan;
+        return copy;
+      });
+    }
+    if (section === 'apps') {
+      // The LAN draft applies only to records still standing in the draft;
+      // one deleted by a rules-page edit keeps its committed shape.
+      const draftLan = new Map(policy.apps.map(a => [a.package, a.lan === true]));
+      next.apps = original.apps.map(a => {
+        if (!draftLan.has(a.package)) return {...a};
+        const copy = {...a};
+        if (draftLan.get(a.package)) copy.lan = true; else delete copy.lan;
+        return copy;
+      });
+      const strategy = original.network?.ip_strategy;
+      const lan = policy.network?.lan_packages;
+      if (strategy || lan?.length) next.network = {...(strategy ? {ip_strategy: strategy} : {}), ...(lan?.length ? {lan_packages: lan} : {})};
+      else delete next.network;
+    }
     for (const k of ['apps','rules']) for (const item of next[k]) {
       if (item.target?.kind !== 'custom') continue;
       const g = next.groups.find(g => g.id === item.target.id);
@@ -548,9 +628,111 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
   function committed(section, saved) {
     original = clone(saved);
     if (section==='groups') policy.builtins = saved.builtins;
-    if (section !== 'packages') policy[section] = saved[section];
-    if (section === 'rules') policy.apps = saved.apps;
+    if (section === 'network') {
+      // Only the strategy commits here: an unsaved LAN draft keeps riding
+      // the draft policy untouched, exactly as it was.
+      const lan = policy.network?.lan_packages;
+      const strategy = saved.network?.ip_strategy;
+      if (strategy || lan?.length) policy.network = {...(strategy ? {ip_strategy: strategy} : {}), ...(lan?.length ? {lan_packages: lan} : {})};
+      else delete policy.network;
+    } else if (section === 'rules') {
+      // The rule draft and the legacy record edits commit; the LAN drafts
+      // stay unsaved on top of the saved records.
+      const draftLan = new Map(policy.apps.map(a => [a.package, a.lan === true]));
+      policy.apps = saved.apps.map(a => {
+        const copy = {...a};
+        if (draftLan.get(a.package)) copy.lan = true; else delete copy.lan;
+        return copy;
+      });
+      policy.rules = saved.rules;
+    } else if (section !== 'packages') policy[section] = saved[section];
     $('backups').replaceChildren(); refresh();
+  }
+  // Draft setters for the overview strategy select and the per-app LAN
+  // switches: mutate the draft, then re-render so the shared dirty markers
+  // and controls update. The LAN restriction exists for managed apps whose
+  // traffic goes through a proxy - follow apps, selector overrides and the
+  // independent marker path alike - never for unmanaged packages or
+  // direct/reject targets, and the independent store never creates policy
+  // app records or changes any outbound. Clearing the last entry leaves an
+  // empty network behind only when a strategy draft still exists.
+  function setNetwork(strategy) {
+    const lan = policy.network?.lan_packages;
+    if (strategy || lan?.length) policy.network = {...(strategy ? {ip_strategy: strategy} : {}), ...(lan?.length ? {lan_packages: lan} : {})};
+    else delete policy.network;
+    refresh();
+  }
+  function setLan(pkg, restricted) {
+    const a = policy.apps.find(x => x.package === pkg);
+    if (a) { if (restricted) a.lan = true; else delete a.lan; }
+    const list = policy.network?.lan_packages || [];
+    const has = list.includes(pkg);
+    if (restricted && !a && !has) (policy.network ||= {}).lan_packages = [...list, pkg];
+    else if (!restricted && has) {
+      const next = list.filter(x => x !== pkg);
+      if (next.length) policy.network.lan_packages = next;
+      else { delete policy.network.lan_packages; if (!policy.network.ip_strategy) delete policy.network; }
+    }
+    refresh();
+    return true;
+  }
+  // FakeIP forcing mirrors the assembled route order of policy-routes.sh:
+  // high-priority rules, then legacy overrides, then the template (with
+  // every policy app - follow included - stripped from it), then normal
+  // rules. The first unconditional package rule wins, so an earlier direct
+  // or reject hit preempts every later selector and the package never
+  // falls through; only after that first hit is the effective outbound
+  // checked against the live selectors (an enabled custom group or a
+  // built-in selector). A disabled custom group never builds at all, so it
+  // never marks, and the master switch off leaves the plain template and
+  // marks nothing. This states a configuration expectation, never proof of
+  // the running core.
+  const UNBUILT = Symbol('unbuilt');
+  function outboundTag(t) {
+    if (t.kind === 'custom') {
+      const g = policy.groups.find(g => g.id === t.id);
+      return g?.enabled === true ? g.name : UNBUILT;
+    }
+    return t.kind === 'reject' ? null : t.tag;
+  }
+  function resolveOutbound(pkg) {
+    if (!policy.enabled) return undefined;
+    let hit;
+    const take = out => { if (hit === undefined) hit = out; };
+    for (const r of policy.rules) {
+      if (hit !== undefined) break;
+      if (r.priority === 'high' && r.enabled && r.type === 'package_name' && r.values.includes(pkg)) take(outboundTag(r.target));
+    }
+    for (const a of policy.apps) {
+      if (a.mode === 'override' && a.package === pkg) { take(outboundTag(a.target)); break; }
+    }
+    if (hit === undefined && templateIndex && !policy.apps.some(a => a.package === pkg))
+      take(templateIndex.get(pkg));
+    for (const r of policy.rules) {
+      if (hit !== undefined) break;
+      if (r.priority !== 'high' && r.enabled && r.type === 'package_name' && r.values.includes(pkg)) take(outboundTag(r.target));
+    }
+    return hit;
+  }
+  function selectorLive(tag) {
+    return tag != null && ((catalog?.groups || []).some(g => g.tag === tag && g.type === 'selector') ||
+      policy.groups.some(g => g.enabled === true && g.name === tag));
+  }
+  function appNetwork(pkg) {
+    const a = policy.apps.find(x => x.package === pkg);
+    // The LAN switch follows the first pure package rule like the FakeIP
+    // marker, but with a weaker bar: any hit except an explicit direct or
+    // reject allows the restriction - no rule at all (a plain managed
+    // package riding the default outbound, apps and rules empty and no
+    // template hit included) allows it too. Which packages actually get
+    // the switch is gated by the takeover list in the app page, so an
+    // unmanaged legacy follow app never shows one.
+    const out = resolveOutbound(pkg);
+    const direct = out != null && out !== UNBUILT &&
+      (catalog?.groups || []).some(g => g.tag === out && g.type === 'direct');
+    return {mode:a?.mode, forced:selectorLive(out),
+      lan:(a?.lan === true) || (policy.network?.lan_packages || []).includes(pkg),
+      lanAllowed:out !== null && !direct};
   }
   $('add-rule').onclick = () => ruleEditor(); $('add-group').onclick = () => groupEditor();
   for (const {group} of window.studioPresets || []) {
@@ -564,6 +746,7 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
       policy.groups.push({...clone(group), id:uid()}); refresh();
     }));
   }
-  return {reset, directoryChanged, preview, dirty, candidate, committed, renderGroups, get policy(){return policy;},
-    get modified(){return ['enabled','rules','groups'].some(dirty);} };
+  return {reset, directoryChanged, preview, dirty, candidate, committed, renderGroups, setNetwork, setLan, appNetwork, readRoutes,
+    get policy(){return policy;},
+    get modified(){return ['enabled','rules','groups','network','apps'].some(dirty);} };
 };

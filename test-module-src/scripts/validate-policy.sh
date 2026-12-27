@@ -15,8 +15,16 @@ case "$version" in
     *) echo "Unsupported policy version: $version" >&2; exit 3 ;;
 esac
 "$yq" -p=json -o=json -e '
-  (kind == "map") and (keys | sort | join(",") == "apps,enabled,groups,rules,version") and
-  (length == 5) and (.version | type == "!!int") and .version == 1 and (.enabled | type == "!!bool") and
+  (kind == "map") and ((keys | sort | join(",")) | (. == "apps,enabled,groups,network,rules,version" or . == "apps,enabled,groups,rules,version")) and
+  ((length == 5 and (has("network") | not)) or (length == 6 and has("network"))) and
+  ((has("network") | not) or (.network | (kind == "map" and
+    (((keys | sort | join(",")) == "ip_strategy") or ((keys | sort | join(",")) == "lan_packages") or
+      ((keys | sort | join(",")) == "ip_strategy,lan_packages")) and
+    ((has("ip_strategy") | not) or ((.ip_strategy == "ipv4_only") or (.ip_strategy == "prefer_ipv4") or (.ip_strategy == "prefer_ipv6"))) and
+    ((has("lan_packages") | not) or (.lan_packages | (kind == "seq" and length <= 10000 and
+      (map((type == "!!str") and test("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")) | all) and
+      ((length == (unique | length))))))))) and
+  (.version | type == "!!int") and .version == 1 and (.enabled | type == "!!bool") and
   (.groups | (kind == "seq" and length <= 128)) and
   (.rules | (kind == "seq" and length <= 1000)) and
   (.apps | (kind == "seq" and length <= 10000)) and
@@ -50,9 +58,18 @@ esac
   ([.rules[] | select(.type == "domain" or .type == "domain_suffix") | .values[]] |
     map(test("^[.]?[^.\\s/:*?#]+([.][^.\\s/:*?#]+)*$")) | all) and
   ([.rules[] | select(.type == "ip_cidr") | .values[]] | map(test("^[0-9A-Fa-f:.]+/[0-9]{1,3}$")) | all) and
-  (.apps | map(kind == "map" and
+  ([.apps[]] | map((kind == "map") and
     (.package | (type == "!!str" and test("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$"))) and
-    ((.mode == "follow" and length == 2) or (.mode == "override" and length == 3 and has("target")))) | all) and
+    (((.mode == "follow") or (.mode == "override")))) | all) and
+  ([.apps[] | select(.mode == "follow") |
+     ((keys | map(select(. != "package" and . != "mode" and . != "lan")) | length == 0) and
+      ((has("lan") | not) or (.lan | type == "!!bool")))] | all) and
+  ([.apps[] | select((.mode == "override") and (.lan == true))] |
+    map((.target.kind != "reject") and ((.target.kind != "builtin") or (.target.tag != "direct"))) | all) and
+  ([.apps[] | select(.mode == "override")] |
+    map(has("target") and
+      ((keys | map(select(. != "package" and . != "mode" and . != "target" and . != "lan")) | length == 0)) and
+      ((has("lan") | not) or (.lan | type == "!!bool"))) | all) and
   ([.groups[].id] as $ids |
     [.rules[].target, (.apps[] | select(.mode == "override") | .target)] | map(kind == "map" and (
       (.kind == "reject" and length == 1) or

@@ -110,7 +110,7 @@ if [ "$TEST_MODE" = native ]; then''')
     if p.name == 'subscription-sources.sh':
         text += '\n' + Path('studio-selectors.sh').read_text()
     if p.name == 'validate-policy.sh':
-        anchor = '(kind == "map") and (keys | sort | join(",") == "apps,enabled,groups,rules,version")'
+        anchor = '(kind == "map") and ((keys | sort | join(",")) | (. == "apps,enabled,groups,network,rules,version" or . == "apps,enabled,groups,rules,version"))'
         if text.count(anchor) != 1: raise ValueError('unexpected policy schema')
         prefix, schema = text.split(anchor)
         schema, suffix = schema.split("\n' \"$file\"", 1)
@@ -134,6 +134,12 @@ if [ "$TEST_MODE" = native ]; then''')
         for key in ('dns', 'route'):
             trial = trial.replace(f'@{key.upper()}_HASH@', sha(files[f'builtin/{key}.json']))
         modes += '\n' + trial
+        # Network policy layer: after modes/trial (their index-based shape
+        # checks must run on the untouched ruleset), before validation.
+        network = Path('studio-network.sh').read_text()
+        for key in ('dns', 'route'):
+            network = network.replace(f'@{key.upper()}_HASH@', sha(files[f'builtin/{key}.json']))
+        modes += '\n' + network
         text = text.replace(check, modes + '\n' + check)
     if p.name == 'install-full-data.sh':
         text = text.replace('    for dir in bin board defaults geo; do', '''    board_hash() { sha256sum "$stage/board/$1" 2>/dev/null | cut -d ' ' -f1; }

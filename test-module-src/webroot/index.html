@@ -58,6 +58,16 @@
         <div id="runtime" role="status">正在确认服务状态…</div>
         <p id="fallback-hint" class="notice warning" role="status" hidden></p>
       </div>
+      <div class="ovs">
+        <div class="toolbar"><h2>全局 IP 策略</h2><button id="network-save" class="primary" disabled>保存策略</button></div>
+        <label class="field">DNS 地址族<select id="network-strategy" aria-label="全局 IP 策略" disabled>
+          <option value="">继承模板（默认 IPv4 优先）</option>
+          <option value="ipv4_only">仅 IPv4</option>
+          <option value="prefer_ipv4">IPv4 优先</option>
+          <option value="prefer_ipv6">IPv6 优先</option>
+        </select></label>
+        <p class="notice" id="network-hint">仅用户分文件配置且启用自定义策略时叠加，完整配置与兜底不叠加；定制 DNS 或路由模板时构建会被拒绝。保存后需重启核心。</p>
+      </div>
       <!-- build-studio.py injects the live-rate and AI egress .ovs sections here,
            right before the shared-networking section -->
       <div class="ovs"><label class="master">热点与 USB 共享代理<input id="shared-enabled" type="checkbox" disabled></label>
@@ -66,7 +76,7 @@
     </section>
     <section id="apps-panel" class="card" aria-label="应用白名单" hidden>
       <h2>应用白名单</h2>
-      <p class="notice">勾选只决定哪些应用交给核心处理，具体出站由规则决定。部分应用共享同一 Android UID，勾选其一，同组应用也会被一并接管；启用 DNS 劫持时，未勾选应用的普通 DNS 查询也可能由核心处理并受拒绝规则影响。</p>
+      <p class="notice">勾选只决定哪些应用交给核心处理，具体出站由规则决定。部分应用共享同一 Android UID，勾选其一，同组应用也会被一并接管；启用 DNS 劫持时，未勾选应用的普通 DNS 查询也可能由核心处理并受拒绝规则影响。已指定代理分组的应用自动经 FakeIP 解析，无独立开关；「内网」开关仅对跟随分流或指定代理分组的应用开放，开启后拒绝其访问局域网地址。</p>
       <div class="filters">
         <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input id="search" aria-label="搜索应用名或包名" type="search" placeholder="搜索应用名或包名" autocomplete="off" spellcheck="false"></label>
         <label class="cat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg><select id="filter" aria-label="按分类筛选应用"><option value="all">全部应用</option><option value="selected">仅已选</option><option id="filter-user" value="user">用户应用</option><option id="filter-system" value="system">系统应用</option></select></label>
@@ -141,8 +151,8 @@
           <label class="master" id="sub-fragment-field">导入散装配置<input id="sub-fragment" type="checkbox"></label>
           <p class="notice" id="sub-fragment-help" hidden>按原文件名替换当前用户模板中的单个文件：base.json、dns.json、route.json、groups.json、include-packages.json、home-network.json 或 policy.json。providers.json 单独写入 config/：非空时优先于订阅页来源，两者不合并，请先放好它引用的文件。导入前与现有配置整体校验，默认模板不受影响。</p>
           <p class="notice" id="sub-full-help" hidden>仅导入可信的独立 JSON。校验通过后写入 config/config.json，优先于所有散装配置和订阅来源，不与任何设置叠加：白名单、规则、分组、内网、规则集加速及订阅全部暂停。相对路径以模块数据目录为准。</p>
-          <label class="field">配置文件 · 最多 4 MiB<input id="sub-file" type="file" accept=".yaml,.yml,.txt,.json,text/*,application/json,application/yaml"></label>
-          <p id="sub-node-help" class="notice">YAML 支持带注释的 proxies；TXT 每行一个分享链接；JSON 支持单节点、数组或 outbounds。</p>
+          <label class="field">配置文件 · 最多 4 MiB<input id="sub-file" type="file"></label>
+          <p id="sub-node-help" class="notice">YAML/YML 支持 Clash 配置的 proxies 列表：每项含 type、name、server、port，仅导入这些节点，rules 等其他设置不导入也不转换，注释和原文原样保留；也支持逐行分享链接的列表。TXT 每行一个分享链接；JSON 支持单节点、数组或 outbounds。</p>
           <details id="sub-manual"><summary>无法选文件？粘贴文件内容</summary><label class="field">格式<select id="sub-format"><option value="yaml">YAML</option><option value="txt">TXT</option><option value="json">JSON</option></select></label><textarea id="sub-text" aria-label="文件内容" rows="5" spellcheck="false" autocomplete="off"></textarea></details>
         </div>
         <label class="field" id="sub-link-fields" hidden>分享链接<textarea id="sub-uri" placeholder="vmess://… 或 vless://…" rows="4" spellcheck="false" autocomplete="off"></textarea></label>
@@ -179,10 +189,12 @@
         <p>先停止其他代理，再打开服务开关。启动期间开关锁定，亮起后查看「运行状态」，确认实际使用的模板、节点来源和加载数量。已加载不代表节点一定可用。</p>
         <p>关闭服务会停止核心和守护进程。设备重启后需手动开启。右上角「核心面板」可选择节点；打不开时检查控制器地址、端口与密钥。</p>
         <p>「热点与 USB 共享代理」让匹配共享接口的设备流量按模板规则分流。仅预置常见接口名。若重新开启共享后未接管，请保持共享开启并重启核心，再从电脑检查出口。</p>
+        <p><strong>全局 IP 策略：</strong>「仅 IPv4」停止解析 AAAA 记录并拒绝已接管应用的 IPv6 连接地址（含 NAT64 前缀）；「IPv4/IPv6 优先」只改变解析顺序。仅用户分文件配置且启用自定义策略时叠加，完整配置与兜底构建不叠加；定制 DNS 或路由模板后该设置会使构建被拒，需先恢复内置模板。保存后需重启核心。仅约束核心接管的本机流量，不改变远端出口与系统层。</p>
       </details>
       <details><summary>02 · 应用　选择接管范围</summary>
         <p>搜索应用名或包名，勾选后点「保存」。空名单关闭本机应用接管，不影响共享网络。</p>
         <p>「全选结果」和「取消全选」作用于当前搜索和分类的全部匹配结果，包括列表外的条目。多用户按包名合并；兼容模式仅列主用户包名。安装或卸载后点「重新读取」，已选但未找到的包名会保留到手动取消。</p>
+        <p>已指定代理分组的应用自动经 FakeIP 解析（无独立开关，仅在核心接管范围内）；直连、拒绝与普通白名单不受影响。「内网」开关仅对跟随分流或指定代理分组的应用开放，开启后拒绝其访问局域网地址。相关限制需启用自定义策略并重启核心才生效。</p>
         <p id="source">应用列表仅在本地读取</p><code id="path"></code>
       </details>
       <details><summary>03 · 规则　指定出站与内网路由</summary>
