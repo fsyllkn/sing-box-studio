@@ -1,10 +1,10 @@
       <div class="ovs">
-        <div class="toolbar"><h2>AI 出口联动</h2><button type="button" id="link-refresh" class="reload">刷新节点</button></div>
+        <div class="toolbar"><h2>AI 出口联动</h2><button type="button" data-help="help-overview-link" aria-label="AI 出口联动说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><button type="button" id="link-refresh" class="reload">刷新节点</button></div>
         <div id="link-nodes"></div>
         <p class="notice" id="link-status" role="status">正在读取分组…</p>
         <div class="toolbar">
           <button type="button" id="link-sync" class="primary" disabled>同步至 AI 节点</button>
           <button type="button" id="link-restore" disabled>恢复原节点</button>
         </div>
-        <p class="notice">仅一次性把主代理切换到 AI 当前节点，不自动跟随；AI 换节点后需再次同步。原选择保留供恢复。</p>
+        <p class="notice">仅一次性切换主代理，不自动跟随；原选择保留可恢复。</p>
       </div>

@@ -2,13 +2,14 @@
 // Global WebUI unification checks: the strips stay static (no repaints on an
 // idle page), the protected invariants ([hidden], virtual-row layout, the
 // four-tier delay palette and chart colors) survive every copy pass, the
-// unified shared-UID/DNS notice rides in the source index.html, and every
+// shared-UID/DNS risk text rides only in the help chapters, and every
 // studio-copy.json label still matches the source file it rewrites - the
 // same offline guarantee build-studio.py enforces at build time.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { Window } = require('happy-dom');
 
 const ROOT = path.join(__dirname, '..');
 const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
@@ -57,20 +58,51 @@ test('six pages wire navigation, dirty hints and dialogs', () => {
   for (const id of ['sub-viewer', 'editor']) assert.ok(html.includes(`id="${id}"`), id + ' dialog exists');
 });
 
-test('apps page states the shared-UID takeover risk and the DNS exception', () => {
-  const notice = html.slice(html.indexOf('<h2>应用白名单</h2>'), html.indexOf('<h2>应用白名单</h2>') + 400);
-  assert.match(notice, /共享同一 Android UID/, 'shared UID risk is explicit');
-  assert.match(notice, /同组应用也会被一并接管/, 'group takeover consequence is explicit');
-  assert.match(notice, /DNS 劫持/, 'DNS hijack exception is explicit');
-  assert.match(notice, /未勾选应用的普通 DNS 查询也可能由核心处理/, 'plain DNS exception is explicit');
-  // The risk paragraphs stay in the built help too, elaborated.
-  assert.match(help, /共享同一 Android UID/, 'help keeps the shared-UID elaboration');
-  assert.match(help, /未勾选应用的普通 DNS 查询也可能由核心处理/, 'help keeps the DNS elaboration');
+test('the apps takeover risk text lives in both help chapters, not on the page', () => {
+  // The panel keeps only its controls; the shared-UID / DNS / FakeIP / LAN
+  // risks moved into the help chapters (dev and built).
+  const at = html.indexOf('<h2>应用白名单</h2>');
+  const panel = html.slice(at, html.indexOf('<div id="apps"', at));
+  for (const gone of ['共享同一 Android UID', '一并接管', 'DNS 劫持', 'FakeIP', '「内网」开关'])
+    assert.ok(!panel.includes(gone), `the page top no longer repeats: ${gone}`);
+  const start = html.indexOf('    <details class="help" id="overview-help">');
+  const devHelp = html.slice(start, html.indexOf('  </main>', start));
+  for (const [name, source] of [['dev help', devHelp], ['built help', help]]) {
+    assert.match(source, /勾选只决定哪些应用交给核心处理，具体出站由规则决定/, `${name}: takeover vs rules`);
+    assert.match(source, /共享同一 Android UID/, `${name}: shared-UID risk`);
+    assert.match(source, /同组其他应用也会被一并接管/, `${name}: group takeover consequence`);
+    assert.match(source, /DNS 劫持/, `${name}: DNS hijack exception`);
+    assert.match(source, /未勾选应用的普通 DNS 查询也可能由核心处理/, `${name}: plain DNS exception`);
+    assert.match(source, /id="help-apps-fakeip"[^>]*>[^<]*FakeIP/, `${name}: fakeip condition`);
+    assert.match(source, /id="help-apps-lan"[^>]*>[^<]*「禁内网」列/, `${name}: restricted LAN condition`);
+    // The restricted-LAN wording must not keep the old column name.
+    assert.ok(!source.includes('「内网」开关'), `${name}: the old LAN label is gone`);
+  }
+});
+
+test('the apps help splits into five sibling chapters in dev and built form', () => {
+  // Shared chapter layout: takeover (help-apps + source/path), shared UID and
+  // DNS, automatic FakeIP, restricted LAN, and the DNS/STUN boundary notes.
+  const chapters = (source, name) => {
+    const at = source.indexOf('<details class="help" id="apps-help"');
+    const end = source.indexOf('<details class="help" id="subscriptions-help"', at);
+    assert.ok(at >= 0 && end > at, `${name}: the apps help root is bounded`);
+    const block = source.slice(at, end);
+    const list = [...block.matchAll(/<details(?: id="([^"]+)")?[^>]*><summary>([^<]+)<\/summary>/g)];
+    const labels = list.map(m => m[2]);
+    assert.deepEqual(labels, ['应用接管', '共享 UID 及 DNS', '自动 FakeIP', '禁内网', 'DNS 与 STUN 边界'],
+      `${name}: five sibling chapters in order`);
+    assert.equal(list[0][1], 'help-apps', `${name}: the takeover chapter keeps help-apps`);
+    assert.match(block, /id="source"/, `${name}: source rides in the takeover chapter`);
+    assert.match(block, /id="path"/, `${name}: path rides in the takeover chapter`);
+  };
+  chapters(html, 'dev help');
+  chapters(help, 'built help');
 });
 
 test('studio-copy.json labels still match their source files', () => {
   // Mirrors build-studio.py render(): the copy pass runs on the rebranded
-  // index.html after the widget, diag and builtins-help injections, and on
+  // index.html after the widget and diag injections, and on
   // the rebranded scripts - labels must be found in exactly that text.
   const rebrand = text => text
     .replaceAll('A_sh_singbox_copy_test', 'A_sh_singbox_studio')
@@ -81,13 +113,11 @@ test('studio-copy.json labels still match their source files', () => {
   const widgetAnchor = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
   rendered = rendered.replace(widgetAnchor,
     read('studio-traffic.html').trimEnd() + '\n' + read('studio-link.html').trimEnd() + '\n' + widgetAnchor);
-  rendered = rendered.replace('内置出站 · 只读', '内置策略组').replace('<div id="builtins"></div>',
-    '<details class="groups-help"><summary>内置筛选说明</summary><p>内置筛选独立于自定义策略开关。恢复默认沿用模板及原有来源绑定。保存分组并重启核心后生效。</p></details><div id="builtins"></div>');
-  const noticeAnchor = '      <p class="notice">启动时优先沿用有效选择，否则选取首个匹配节点。无匹配时核心按 Compatible 兼容直连，流量不经代理，可能直接访问当前网络同地址设备，请检查来源与筛选条件。</p>';
-  rendered = rendered.replace(noticeAnchor,
-    '      <div class="proxy-bar"><button id="proxy-refresh" type="button">刷新运行节点</button><p id="proxy-status" role="status"></p></div>\n'
-    + read('studio-diag.html').trimEnd() + '\n      <details class="groups-help"><summary>分组与节点说明</summary>\n'
-    + noticeAnchor + '\n      </details>');
+  rendered = rendered.replace('内置出站 · 只读', '内置策略组');
+  const panelAnchor = '    <section id="groups-panel" class="card" hidden>';
+  rendered = rendered.replace(panelAnchor,
+    panelAnchor + '\n      <div class="proxy-bar"><button id="proxy-refresh" type="button">刷新运行节点</button><p id="proxy-status" role="status"></p></div>\n'
+    + read('studio-diag.html').trimEnd());
   for (const [name, labels] of Object.entries(copy)) {
     const source = rebrand(name === 'index.html' ? rendered : read('test-module-src/webroot', name));
     for (const [original, revised] of Object.entries(labels)) {
@@ -104,4 +134,53 @@ test('built help keeps every control the source help block carries', () => {
   const sourceIds = new Set([...html.slice(start, end).matchAll(/id="([^"]+)"/g)].map(m => m[1]));
   const helpIds = new Set([...help.matchAll(/id="([^"]+)"/g)].map(m => m[1]));
   for (const id of sourceIds) assert.ok(helpIds.has(id), `studio-help.html is missing control #${id}`);
+});
+
+test('six in-place help roots serve the page anchors in dev and in the injected build', () => {
+  // Mirrors build-studio.py render(): the widget and diag injections
+  // land first, then the whole dev help block is replaced by studio-help.html.
+  const injected = html
+    .replace('      <div class="ovs"><label class="master">热点与 USB 共享代理',
+      read('studio-traffic.html').trimEnd() + '\n' + read('studio-link.html').trimEnd() + '\n      <div class="ovs"><label class="master">热点与 USB 共享代理')
+    .replace('    <section id="groups-panel" class="card" hidden>',
+      '    <section id="groups-panel" class="card" hidden>\n      <div class="proxy-bar"><button id="proxy-refresh" type="button">刷新运行节点</button><p id="proxy-status" role="status"></p></div>\n' + read('studio-diag.html').trimEnd());
+  const start = injected.indexOf('    <details class="help" id="overview-help">');
+  const end = injected.indexOf('  </main>', start);
+  const built = injected.slice(0, start) + help.trimEnd() + '\n' + injected.slice(end);
+  const pages = ['overview', 'groups', 'rules', 'apps', 'subscriptions', 'logs'];
+  for (const [name, source] of [['dev', html], ['injected build', built]]) {
+    const window = new Window({ settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true } });
+    window.document.body.innerHTML = source.split('<body>')[1].split('</body>')[0];
+    const doc = window.document;
+    const rootOf = node => {
+      for (let el = node; el; el = el.parentElement)
+        if (el.tagName === 'DETAILS' && el.classList.contains('help') && el.parentElement === doc.querySelector('main')) return el;
+      return null;
+    };
+    const roots = [...doc.querySelectorAll('main > details.help')];
+    assert.equal(roots.length, 6, `${name}: exactly six in-place help roots`);
+    assert.deepEqual(roots.map(r => r.id), pages.map(p => p + '-help'), `${name}: the root ids follow the page order`);
+    assert.equal(new Set(roots.map(r => r.id)).size, 6, `${name}: every root id is unique`);
+    for (const root of roots) {
+      assert.ok(!root.open, `${name}: ${root.id} starts folded`);
+      assert.equal(root.hidden, root.id !== 'overview-help', `${name}: only the overview root is visible at load`);
+    }
+    const pagePanels = new Set(pages.map(p => p + '-panel'));
+    const pagePanelOf = node => {
+      // home-panel is a nested sub-panel of rules-panel: walk up to a real page panel.
+      for (let el = node; el; el = el.parentElement) if (pagePanels.has(el.id)) return el;
+      return null;
+    };
+    for (const button of doc.querySelectorAll('button[data-help]')) {
+      const target = button.getAttribute('data-help');
+      const panel = pagePanelOf(button);
+      assert.ok(panel, `${name}: the ${target} trigger lives inside a page panel`);
+      const page = panel.id.slice(0, -'-panel'.length);
+      const matches = [...doc.querySelectorAll(`[id="${target}"]`)];
+      assert.equal(matches.length, 1, `${name}: ${target} resolves to exactly one anchor`);
+      assert.equal(rootOf(matches[0]).id, `${page}-help`, `${name}: ${target} belongs to its own page root`);
+    }
+    assert.ok(!doc.getElementById('help-view'), `${name}: the old help dialog is gone`);
+    assert.ok(doc.getElementById('editor'), `${name}: the editor dialog stays`);
+  }
 });

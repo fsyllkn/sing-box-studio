@@ -1,5 +1,5 @@
       <div class="ovs">
-        <div class="toolbar"><h2>实时速率</h2><label class="master compact" for="traffic-enabled">监控<input id="traffic-enabled" type="checkbox" role="switch" aria-label="开启实时速率监控" checked></label></div>
+        <div class="toolbar"><h2>实时速率</h2><button type="button" data-help="help-overview-traffic" aria-label="实时速率说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><label class="master compact" for="traffic-enabled">监控<input id="traffic-enabled" type="checkbox" role="switch" aria-label="开启实时速率监控" checked></label></div>
         <div id="traffic-body">
         <div id="traffic-status" class="notice" role="status">核心运行后自动更新</div>
         <div id="traffic-now">
@@ -16,6 +16,6 @@
           <polyline id="traffic-up-line" fill="none" stroke-width="1.5" vector-effect="non-scaling-stroke" points=""/>
           <polyline id="traffic-down-line" fill="none" stroke-width="1.5" vector-effect="non-scaling-stroke" points=""/>
         </svg>
-        <p class="notice">最近 60 秒 · 仅统计核心流量，上下行共用刻度</p>
+        <p class="notice">最近 60 秒 · 仅统计核心流量</p>
         </div>
       </div>

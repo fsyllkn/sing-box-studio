@@ -392,7 +392,7 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
       if (compact) compactCard($('groups'), g.name, String(g.enabled), 'custom', g.enabled ? '未读取' : '已停用', detail, actions);
       else card($('groups'),g.name+(g.enabled?'':' · 已停用'),detail,actions);
     }
-    if (!policy.groups.length) $('groups').append(node('small','可新建分组，或从下方复制内置筛选条件。'));
+    if (!policy.groups.length) $('groups').append(node('small','可新建分组，或复制内置筛选条件。'));
     if (compact)  // the runtime switcher re-binds its handlers after every re-render
       document.dispatchEvent(new CustomEvent('studio-groups-rendered', {detail: {groups: $('groups'), builtins: $('builtins')}}));
   }
@@ -511,6 +511,7 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
   function renderBuiltins() {
     const compact = typeof window.createStudioProxies === 'function';
     $('builtins').replaceChildren();
+    delete $('builtins').dataset.hiddenDirect;  // the flag follows every redraw
     for (const b of catalog?.groups || []) {
       const base = catalog.builtins?.find(x=>x.tag===b.tag);
       if (base) {
@@ -527,6 +528,11 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
         else card($('builtins'),g.tag,detail,actions);
         continue;
       }
+      // The fixed direct outbound never gets a standalone card: it is plain
+      // direct with no knobs, and its slot would say nothing new. The
+      // #builtins flag carries its existence instead, so the runtime
+      // diagnostics keep it filterable.
+      if (b.tag === 'direct' && b.type === 'direct') { $('builtins').dataset.hiddenDirect = '1'; continue; }
       const sources = b.sources === 'all' ? catalog.providers.filter(p => p.enabled).map(p => p.tag) : b.sources;
       const actions = sources?.length ? [button('复制筛选条件',()=>groupEditor({name:b.tag,sources,
         filter:{mode:'regex',include:b.include?[b.include]:[],exclude:b.exclude?[b.exclude]:[],ignore_case:false}},true))] : [];

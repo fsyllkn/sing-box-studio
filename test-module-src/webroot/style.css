@@ -120,6 +120,14 @@ nav i + i { top: 18px; }
 .notice, code, small { overflow-wrap: anywhere; }
 .notice { margin: 0 0 12px; }
 .notice.error { color: var(--danger); border-left: 3px solid; padding-left: 9px; }
+#version-alert { border: 1px solid var(--danger); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
+#version-alert > p:first-child { color: var(--danger); margin: 0 0 6px; }
+#version-alert > #version-warn { margin: 0 0 6px; }
+#version-alert > button { margin-top: 2px; }
+/* The groups panel's short warning shares one row with its help button:
+   the paragraph takes the remaining width, the info button stays inline. */
+.group-notice { display: flex; align-items: center; gap: 4px; margin: 0 0 12px; }
+.group-notice > p { margin: 0; flex: 1; }
 /* One-tap copy: the top status notices and every desensitized log entry
    copy their own on-screen text. Feedback paints beside the text through a
    transient class (textContent and hidden stay untouched), and long-press
@@ -157,11 +165,30 @@ option { background: var(--paper); color: var(--ink); }
   overflow-y: auto; border-top: 1px solid var(--line); overflow-anchor: none;
   height: clamp(184px, 100vh - 430px, 630px); height: clamp(184px, 100dvh - 430px, 630px);
 }
+/* One shared grid: the header above the scroller and every .app row use the
+   same template - the 34px icon, the name block, then the two action
+   columns. Both share one fixed expression, max(42px, 2.4rem), so a larger
+   font cannot widen one column alone and shift the other's boxes; 5px gaps
+   keep a 320px screen workable. Each cell states its own grid-column /
+   grid-row, so a row without a LAN switch still aligns its takeover
+   checkbox with the header. These later rules override the shared flex
+   selector's .app entry (equal specificity, later wins). */
+.app-head, .app {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) max(42px, 2.4rem) max(42px, 2.4rem);
+  column-gap: 5px; align-items: center;
+}
+.app-head { font-size: 12px; color: var(--sub); padding-bottom: 6px; white-space: nowrap; }
+.app-head-info { grid-column: 1 / span 2; grid-row: 1; }
+.app-head-lan { grid-column: 3; grid-row: 1; text-align: center; }
+.app-head-pick { grid-column: 4; grid-row: 1; text-align: center; }
 #apps { position: relative; overflow: clip; }
-.app { position: absolute; left: 0; right: 0; gap: 11px; border-bottom: 1px solid var(--line); line-height: 1.35; }
-.app-icon { order: -1; width: 34px; height: 34px; object-fit: contain; border-radius: 9px; }
-.app-text { flex: 1; min-width: 0; }
-.app strong, .app small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app { position: absolute; left: 0; right: 0; border-bottom: 1px solid var(--line); line-height: 1.35; }
+.app-icon { grid-column: 1; grid-row: 1; width: 34px; height: 34px; object-fit: contain; border-radius: 9px; }
+.app-text { grid-column: 2; grid-row: 1; min-width: 0; }
+.app strong, .app small { display: flex; align-items: center; min-width: 0; }
+.app-name, .app-pkg { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.app .app-badge { flex: none; }
 .app strong { font-size: 14px; font-weight: 600; }
 .app small { font-size: 12px; margin-top: 3px; }
 .app-badge:not(:empty) { font-size: 10px; font-weight: 500; margin-left: 7px; padding: 2px 5px; border-radius: 5px; background: var(--well); color: var(--sub); vertical-align: 1px; }
@@ -169,7 +196,7 @@ input[type=checkbox] { appearance: none; position: relative; margin: 0; flex: no
 input[type=checkbox]::after { content: ''; position: absolute; inset: 3px auto auto 3px; width: 18px; height: 18px; border-radius: 50%; background: white; }
 input:checked[type=checkbox] { background: var(--accent); }
 input:checked[type=checkbox]::after { transform: translateX(18px); background: var(--on); }
-.app input[type=checkbox] { order: 1; margin-right: 3px; }
+.app input[type=checkbox] { grid-column: 4; grid-row: 1; justify-self: center; }
 :is(.app, #sub-groups .chips) input[type=checkbox] { width: 22px; height: 22px; border-radius: 7px; border: 1.5px solid var(--track); background: transparent; }
 :is(.app, #sub-groups .chips) input::after { display: none; }
 :is(.app, #sub-groups .chips) input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
@@ -180,9 +207,11 @@ input:checked[type=checkbox]::after { transform: translateX(18px); background: v
    selection checkbox counts - never the nested LAN switch. */
 .app:has(> input:checked)::before { content: ''; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--accent); }
 /* Managed-app network markers: the FakeIP badge rides the title line; the
-   LAN switch sits between the name block and the icon, only on rows that
-   take part in the network limits. Same fixed 58px rows, same theme colors. */
-.app-lan { display: flex; align-items: center; gap: 5px; flex: none; margin-left: -6px; font-size: 12px; color: var(--sub); }
+   LAN switch fills column 3 next to the name block, only on rows that
+   take part in the network limits. Same fixed 58px rows, same theme colors.
+   The whole cell is the tap target: at least 42px tall, never taller than
+   the row it lives in. */
+.app-lan { display: flex; justify-content: center; align-items: center; grid-column: 3; grid-row: 1; min-height: min(42px, 100%); font-size: 12px; color: var(--sub); }
 .app-lan.on { color: var(--accent); font-weight: 500; }
 .app-badge.app-fakeip { color: var(--accent); background: var(--tint); }
 #empty { display: grid; justify-items: center; gap: 10px; margin: 48px auto; text-align: center; }
@@ -214,7 +243,7 @@ main .savebar { bottom: var(--dock-space); padding-bottom: 12px; }
 .route-hint.error { color: var(--danger); }
 .route-order:empty, .route-hint:empty { display: none; }
 #runtime { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--sub); margin: 0 0 6px; line-height: 1.7; white-space: pre-line; }
-#overview-help { margin-top: 12px; }
+main > details.help { margin-top: 12px; }
 #service-enabled:disabled { opacity: .55; }
 #service-restart { width: 100%; background: var(--well); border: 1px solid var(--line); margin: 0; }
 #service-restart:active:not(:disabled) { background: var(--tint); }
@@ -240,12 +269,14 @@ main .savebar { bottom: var(--dock-space); padding-bottom: 12px; }
 #traffic-up { color: var(--chart-up); }
 #traffic-down { color: var(--chart-down); }
 #traffic-scale { color: var(--sub); }
-#overview-help > details { border-top: 1px solid var(--line); }
-#overview-help > details > summary { color: var(--accent); }
-#overview-help ol { padding-left: 1.5em; margin: 4px 0 12px; }
-#overview-help li + li { margin-top: 6px; }
-#overview-help strong { color: var(--ink); }
-#overview-help .guide-tip { padding: 10px 12px; background: var(--well); border-radius: 12px; }
+main > details.help > details { border-top: 1px solid var(--line); }
+main > details.help > details > summary { color: var(--accent); }
+main > details.help [id^="help-"] { scroll-margin-top: 12px; }
+main > details.help .help-flash { outline: 2px solid var(--accent); outline-offset: 4px; }
+main > details.help ol { padding-left: 1.5em; margin: 4px 0 12px; }
+main > details.help li + li { margin-top: 6px; }
+main > details.help strong { color: var(--ink); }
+main > details.help .guide-tip { padding: 10px 12px; background: var(--well); border-radius: 12px; }
 #message:empty, #sub-message:empty { display: none; }
 .home-route small { grid-column: 1 / -1; color: var(--accent); }
 .home-route small:empty { display: none; }
@@ -264,6 +295,11 @@ footer { margin-top: 20px; font-size: 11px; letter-spacing: 1px; }
 #apps-save { min-width: 96px; }
 .toolbar h2, dialog h2 { margin: 0; }
 #apps-panel h2 { margin-top: 0; }
+.toolbar > h2 + button[data-help] { margin-right: auto; }
+#apps-panel > h2:has(+ button[data-help]) { display: inline-block; vertical-align: middle; margin-bottom: 0; }
+button[data-help] { flex: none; min-width: 32px; min-height: 32px; padding: 0; vertical-align: middle; }
+button[data-help] svg { width: 18px; height: 18px; flex: none; }
+button[data-help]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card > .savebar { margin-top: 10px; gap: 6px; }
 .card > .savebar button { padding-inline: 6px; min-width: 0; flex: none; }
 .card > .savebar .primary { padding-inline: 12px; }
@@ -312,6 +348,13 @@ article small { display: block; white-space: pre-line; margin-top: 4px; }
    outlines stay theme-aware in both color schemes. */
 dialog { color: var(--ink); background: var(--paper); border: none; border-radius: 20px; width: min(92vw,510px); max-height: 86vh; padding: 18px 16px 0; overflow-wrap: anywhere; overflow-y: auto; overscroll-behavior: contain; }
 dialog::backdrop { background: #041c1ba3; }
+#help-back {
+  position: fixed; z-index: 3; left: 50%; transform: translateX(-50%);
+  bottom: calc(var(--dock-space) + 4px);
+  color: var(--accent); background: var(--paper); border: 1px solid var(--rim);
+  border-radius: 999px; padding: 6px 16px; font-size: 13px;
+  box-shadow: 0 4px 16px #042f271f, inset 0 1px 0 var(--shine);
+}
 #fields { display: grid; gap: 12px; margin-block: 16px; grid-template-columns: minmax(0,1fr); }
 #fields .field :is(input:not([type=checkbox]),textarea,select) { background: var(--well); }
 #fields .field:has(input[type=checkbox]) { display: flex; align-items: center; justify-content: space-between; min-height: 35px; }
@@ -477,6 +520,12 @@ dialog::backdrop { background: #041c1ba3; }
 .studio-group-summary .sg-delay.fail { color: var(--warn); }
 .studio-group-readonly .studio-group-summary { font-size: 11px; }
 .studio-group-toggle { flex: none; font-size: 13px; padding-inline: 10px; }
+/* The header's right side is a button stack: the group delay test rides
+   above the untouched edit/detail toggle - one grid column keeps both
+   buttons equally wide, and neither ever wraps its label. */
+.studio-group-buttons { flex: none; display: grid; gap: 3px; }
+.studio-group-buttons > button { min-height: 34px; white-space: nowrap; }
+.studio-group-test { padding-inline: 8px; font-size: 13px; }
 .studio-group-body { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 8px; }
 .studio-group-detail { margin: 0; }
 .studio-group-nodes { margin-top: 8px; }
@@ -495,11 +544,11 @@ dialog::backdrop { background: #041c1ba3; }
    a large group caps at 48 dots plus a remaining count. The four tiers
    reuse the --delay-* vars, untested is the neutral --track and a failed
    test stays --warn - distinct from both. */
-.studio-group-preview { grid-area: 3 / 2 / span 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.studio-group-preview { grid-area: 3 / 2 / span 1 / -1; display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; padding: 3px; box-sizing: border-box; overflow: hidden; }
 .studio-group-preview:empty { display: none; }
-.studio-group-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; }
+.studio-group-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .studio-group-dot.current { outline: 2px solid var(--accent); outline-offset: 1px; }
-.studio-group-rest { flex: none; font-size: 10px; color: var(--sub); white-space: nowrap; }
+.studio-group-rest { flex: none; font-size: 10px; color: var(--sub); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .studio-group-preview .t-fast { background: var(--delay-fast); }
 .studio-group-preview .t-mid { background: var(--delay-mid); }
 .studio-group-preview .t-slow { background: var(--delay-slow); }
@@ -512,16 +561,16 @@ dialog::backdrop { background: #041c1ba3; }
 .studio-node-count { margin-right: auto; }
 .studio-node-count:empty { display: none; }
 .studio-node-search { flex: 1; min-width: 110px; min-height: 34px; padding: 4px 9px; font-size: 13px; }
-.studio-node-sort, .studio-group-test { min-height: 34px; padding-inline: 8px; font-size: 13px; }
+.studio-node-sort { min-height: 34px; padding-inline: 8px; font-size: 13px; }
 .studio-node-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 6px; margin-top: 8px; }
-.studio-node { display: grid; gap: 4px; min-width: 0; padding: 7px 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 11px; }
+.studio-node { display: grid; gap: 1px; min-width: 0; padding: 5px 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 11px; }
 .studio-node.current { border-color: var(--accent); background: var(--tint); }
 /* Node card head: the check mark stays out of the pick button so the button
    label is always the plain node name; the protocol chip rides in the foot. */
 .studio-node-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .studio-node-head .studio-node-pick { flex: 1; min-width: 0; }
 .studio-node-check { flex: none; color: var(--accent); font-size: 13px; font-weight: 800; }
-.studio-node-pick { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 13px; font-weight: 600; color: var(--ink); padding: 0; }
+.studio-node-pick { display: block; min-width: 0; max-width: 100%; min-height: 32px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 13px; font-weight: 600; color: var(--ink); padding: 0; }
 .studio-node.current .studio-node-pick { color: var(--accent); }
 .studio-node-foot { display: flex; align-items: center; gap: 6px; min-width: 0; }
 /* Foot layout with one control: the protocol chip may ellipsize, but the

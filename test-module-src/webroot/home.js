@@ -48,6 +48,9 @@
   }
   const note = (text, error = false) => { $('home-message').textContent = text; $('home-message').className = error ? 'notice error' : 'notice'; };
   function exec(op, request) {
+    // Version guard: a confirmed WebUI/module mismatch blocks the write;
+    // read and check (校验) keep working.
+    if (op === 'save') window.__studioGuardConfigWrite?.('保存回家路由');
     return new Promise((resolve, reject) => {
       if (!window.ksu || typeof window.ksu.exec !== 'function') return reject(new Error('请从管理器 WebUI 入口打开，普通浏览器不能编辑。'));
       const args = ['/data/adb/modules/A_sh_singbox_copy_test/scripts/home-settings.sh', op, $('home-target').value];

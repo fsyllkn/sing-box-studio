@@ -78,8 +78,15 @@
       : Math.floor(ms / 3600000) + ' 时 ' + Math.round(ms % 3600000 / 60000) + ' 分';
 
     function groupNames() {  // the page's own group cards feed the exact filter
-      return [...document.querySelectorAll('#groups article.studio-group, #builtins article.studio-group')]
+      const names = [...document.querySelectorAll('#groups article.studio-group, #builtins article.studio-group')]
         .map(card => card.dataset.tag).filter(tag => typeof tag === 'string' && !!tag);
+      // The fixed direct outbound renders no card (see renderBuiltins): the
+      // #builtins flag carries its existence instead - added exactly once
+      // where its card sat, never invented, never duplicated.
+      const builtins = document.getElementById('builtins');
+      if (builtins && builtins.dataset.hiddenDirect === '1' && !names.includes('direct'))
+        names.splice([...builtins.querySelectorAll('article.studio-group')].length, 0, 'direct');
+      return names;
     }
     const metaOf = c => (c && c.metadata && typeof c.metadata === 'object') ? c.metadata : {};  // metadata may be null
     function filtered() {

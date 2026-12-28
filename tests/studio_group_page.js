@@ -79,6 +79,7 @@ const spans = [];      // [method, url, startedAt, finishedAt] - the serial-pass
 let stateAnswer = `on running 28 15 10 0 panel=${PANEL}\n`;
 let stateDelay = 0;    // >0 delays the ksu state callback - for the stale-callback case
 let mockDelay = 193;   // the fresh single-node delay answer - boundary sweeps retune it
+let batchDelay = 0;    // >0 holds the whole-group delay answer - the mid-run button state
 
 // The mocked diagnostics snapshot: a full answer set for the six allowlisted
 // inspect endpoints, plus a DELETE that closes exactly one connection. The
@@ -117,6 +118,16 @@ const window = new Window({ url: 'http://127.0.0.1:1/', settings: {
 const document = window.document;
 const html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
 document.body.innerHTML = html.split('<body>')[1].split('</body>')[0];
+// The build stamps the version metas into the head; the observational probe
+// reads them at startup, so plant them exactly as the release carries them.
+const head = html.split('<body>')[0];
+for (const name of ['studio-version', 'studio-version-code']) {
+  const stamped = head.match(new RegExp(`<meta name="${name}" content="([^"]*)">`));
+  if (stamped) document.head.insertAdjacentHTML('beforeend', `<meta name="${name}" content="${stamped[1]}">`);
+}
+// A10: the version probe echoes the built metas (a match), and the one-shot
+// hot-install record read lands here with the studio data path.
+const versionProbes = [], hotCats = [];
 const pm = {
   listPackages() { return JSON.stringify(['com.example.keep']); },
   getPackagesInfo(names) { return JSON.stringify(JSON.parse(names).map(n => ({packageName: n, appLabel: n, isSystem: false, userId: 0}))); },
@@ -137,6 +148,17 @@ window.ksu = {
     else if (command.includes('studio-traffic.sh')) { errno = 1; error = 'no secret is set: the bridge must stay unused'; }
     else if (command.includes('app-routes.sh')) output = JSON.stringify({template: {rules: []}, state: 'unavailable'});
     else if (command.includes('app-whitelist.sh')) output = 'com.example.keep\n';
+    else if (command.includes('module.prop')) {
+      // The observational version probe: echo the built metas back - a match.
+      versionProbes.push(command);
+      const meta = name => document.querySelector(`meta[name="${name}"]`)?.content || '';
+      output = `version=${meta('studio-version')}\nversionCode=${meta('studio-version-code')}\n`;
+    }
+    else if (command.includes('hot-install.status')) {
+      // The one-shot last-install record: a plain read-only cat.
+      hotCats.push(command);
+      output = 'ready: no reboot required; core not started\n';
+    }
     else if (command.includes('policy-settings.sh')) {
       output = command.includes("'catalog'")
         ? JSON.stringify({providers: [{tag: 'p1', enabled: true}],
@@ -183,7 +205,9 @@ window.fetch = (url, init = {}) => {
     if (urlText.endsWith('/version')) return {ok: true, status: 200, json: async () => versionAnswer};
     if (urlText.endsWith('/configs')) return {ok: true, status: 200, json: async () => configsAnswer};
     if (urlText.endsWith('/proxies')) return {ok: true, status: 200, json: async () => ({proxies: dict})};
-    if (urlText.includes('/group/')) return {ok: true, status: 200, json: async () => ({'old*': 111, '🈯斜杠/名称 🎉': 222})};
+    if (urlText.includes('/group/'))
+      return (batchDelay ? sleep(batchDelay) : Promise.resolve()).then(() =>
+        ({ok: true, status: 200, json: async () => ({'old*': 111, '🈯斜杠/名称 🎉': 222})}));
     if (urlText.includes('/delay?')) {
       const name = decodeURIComponent(urlText.split('/proxies/')[1].split('/delay')[0]);
       return name === 'old*' ? {ok: true, status: 200, json: async () => ({delay: mockDelay})}
@@ -203,10 +227,31 @@ window.WebSocket = class {  // no live core: the traffic widget fails fast, boun
 };
 window.studioPresets = [];
 window.confirm = () => true;
+// happy-dom has a native ResizeObserver but no layout engine, so it never
+// fires: the page gets a recording stand-in the test can drive by hand - the
+// picker must keep a single observer instance over the live previews.
+const roInstances = [];
+window.ResizeObserver = class {
+  constructor(callback) { this.callback = callback; this.targets = new Set(); roInstances.push(this); }
+  observe(target) { this.targets.add(target); }
+  unobserve(target) { this.targets.delete(target); }
+  disconnect() { this.targets.clear(); }
+};
 
 (async () => {
-  for (const [, src] of html.matchAll(/<script defer src="([^"]+)"/g))
-    window.eval(fs.readFileSync(path.join(webroot, src), 'utf8'));
+  // The build stamps every local head reference with a ?v= cache key, so
+  // each src is parsed as a URL against the page origin and the file is
+  // loaded by pathname. Only relative, same-origin references inside the
+  // extracted webroot are accepted - schemes, hosts and path traversal
+  // never reach the filesystem.
+  const base = new URL(window.location.href);
+  for (const [, src] of html.matchAll(/<script defer src="([^"]+)"/g)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith('/') || /(^|\/)\.\.?(\/|$)/.test(src.split('?')[0]))
+      throw new Error(`non-local script reference: ${src}`);
+    const url = new URL(src, base);
+    if (url.origin !== base.origin) throw new Error(`cross-origin script reference: ${src}`);
+    window.eval(fs.readFileSync(path.join(webroot, url.pathname.replace(/^\//, '')), 'utf8'));
+  }
   const el = id => document.getElementById(id);
   const cardOf = tag => [...document.querySelectorAll('article')].find(c => c.dataset.tag === tag) || null;
   const summary = tag => cardOf(tag)?.querySelector('.studio-group-summary')?.textContent;
@@ -282,6 +327,82 @@ window.confirm = () => true;
     previewOf('备份组').childElementCount === 0 && previewOf('无匹配组').childElementCount === 0
       && !previewOf('备份组').hasAttribute('aria-label'),
     previewOf('备份组').childElementCount + '/' + previewOf('无匹配组').childElementCount);
+
+  // --- width-aware truncation: the row fits the measured box, stats stay ---
+  // A title click re-renders the card synchronously, so the mocked layout
+  // widths are picked up without another panel read; the mocks are restored
+  // and the cards re-rendered before the next section continues.
+  const realRect = window.Element.prototype.getBoundingClientRect;
+  const realClient = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'clientWidth');
+  let previewWidth = 0, restRect = 0;
+  window.Element.prototype.getBoundingClientRect = function () {
+    return this.classList && this.classList.contains('studio-group-rest')
+      ? {width: restRect} : realRect.call(this);
+  };
+  Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', {configurable: true,
+    get() { return this.classList && this.classList.contains('studio-group-preview') ? previewWidth : realClient.get.call(this); }});
+  try {
+    previewWidth = 60; restRect = 14;               // content 54: three 11px dots beside a 14px counter
+    cardOf('大组').querySelector('.studio-group-title').click();
+    check('a narrow preview truncates to the dots that fit plus a remaining count',
+      dotsOf('大组').length === 3 && dotsOf('大组')[0].title.startsWith('节点01 · ')
+        && restOf('大组').textContent === '+57' && restOf('大组').title === '其余 57 个节点',
+      dotsOf('大组').length + ' dots, rest: ' + (restOf('大组')?.textContent || 'none'));
+    check('the accessible tier-count description still counts every member',
+      previewOf('大组').getAttribute('aria-label') === '延迟分布：快 2、中 2、慢 2、高 2、未测 52、失败 0',
+      previewOf('大组').getAttribute('aria-label'));
+    cardOf('超大组').querySelector('.studio-group-title').click();
+    check('over the narrow cap the ringed current node still replaces the last dot',
+      dotsOf('超大组').length === 3 && dotsOf('超大组')[2].classList.contains('current')
+        && dotsOf('超大组')[2].title === '超大59 · 未测' && restOf('超大组').textContent === '+57',
+      dotsOf('超大组').map(d => d.className + '@' + d.title).join(' '));
+    previewWidth = 113;                             // content 107: exactly 10 dots with the last gap dropped
+    cardOf('边界组').querySelector('.studio-group-title').click();
+    check('a box that just fits shows every dot with no remaining counter',
+      dotsOf('边界组').length === 10 && !restOf('边界组')
+        && dotsOf('边界组')[4].classList.contains('current') && dotsOf('边界组')[9].title.startsWith('边界10 · '),
+      dotsOf('边界组').length + ' dots, rest: ' + (restOf('边界组')?.textContent || 'none'));
+    cardOf('边界组').querySelector('.studio-group-title').click();
+    previewWidth = 20;                              // content 14: not even one dot fits beside the counter
+    cardOf('超大组').querySelector('.studio-group-title').click();
+    check('a preview with room for no dot shows only the remaining count',
+      dotsOf('超大组').length === 0 && previewOf('超大组').childElementCount === 1
+        && restOf('超大组').textContent === '+60' && restOf('超大组').title === '其余 60 个节点',
+      previewOf('超大组').childElementCount + ' children');
+
+    // --- resize: the single observer repaints the dots without a title click ---
+    const requestsBeforeResize = requests.length;
+    cardOf('大组').querySelector('.studio-group-title').click();   // open the group for its node list
+    const bigSearch = cardOf('大组').querySelector('.studio-node-search');
+    bigSearch.value = '节点05';
+    bigSearch.dispatchEvent(new window.Event('input'));
+    const bigRows = () => [...cardOf('大组').querySelectorAll('.studio-node')].map(r => r.dataset.name);
+    check('the open group narrowed its node list', bigRows().length === 1 && bigRows()[0] === '节点05',
+      bigRows().length + ' rows');
+    check('the page runs a single resize observer over the live previews',
+      roInstances.length === 1 && roInstances[0].targets.has(previewOf('大组')) && roInstances[0].targets.size >= 3,
+      roInstances.length + ' observers, ' + roInstances[0].targets.size + ' observed');
+    previewWidth = 60;                              // the box shrinks: no title click, no re-render elsewhere
+    roInstances[0].callback([{target: previewOf('大组')}]);
+    check('a resize repaints the preview dots on its own',
+      dotsOf('大组').length === 3 && restOf('大组').textContent === '+57',
+      dotsOf('大组').length + ' dots, rest: ' + (restOf('大组')?.textContent || 'none'));
+    check('the resize never touched the node list, the search or the requests',
+      bigRows().length === 1 && cardOf('大组').querySelector('.studio-node-search') === bigSearch
+        && bigSearch.value === '节点05' && requests.length === requestsBeforeResize,
+      (requests.length - requestsBeforeResize) + ' extra requests');
+    cardOf('大组').querySelector('.studio-group-title').click();   // close the accordion again
+  } finally {
+    window.Element.prototype.getBoundingClientRect = realRect;
+    Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', realClient);
+    previewWidth = 0;
+    cardOf('超大组').querySelector('.studio-group-title').click();   // re-render on the unmocked DOM
+  }
+  check('with no measurable layout the preview falls back to the fixed 48-dot cap',
+    dotsOf('超大组').length === 48 && restOf('超大组').textContent === '+12'
+      && dotsOf('超大组')[47].classList.contains('current'),
+    dotsOf('超大组').length + ' dots');
+  cardOf('超大组').querySelector('.studio-group-title').click();   // leave the accordion closed again
   // --- the built stylesheet: tier colors, wrapping dots, no bar or legend left ---
   const css = fs.readFileSync(path.join(webroot, 'style.css'), 'utf8');
   const darkAt = css.indexOf('@media (prefers-color-scheme: dark)');
@@ -291,8 +412,10 @@ window.confirm = () => true;
       && /--delay-slow:\s*#f5a742/i.test(css.slice(0, darkAt))
       && /--delay-slow:\s*#f5a742/i.test(css.slice(darkAt)),
     (css.match(/--delay-(mid|slow):[^;]+;/g) || []).join(' '));
-  check('the built css wraps the preview dots and carries no bar or legend rules',
-    /\.studio-group-preview\s*\{[^}]*flex-wrap:\s*wrap/.test(css)
+  check('the built css keeps the preview a single no-wrap row and carries no bar or legend rules',
+    /\.studio-group-preview\s*\{[^}]*flex-wrap:\s*nowrap/.test(css)
+      && /\.studio-group-dot\s*\{[^}]*width:\s*8px;[^}]*height:\s*8px/.test(css)
+      && /\.studio-group-preview\s*\{[^}]*gap:\s*3px/.test(css)
       && !css.includes('.studio-group-bar') && !css.includes('.studio-group-seg')
       && !css.includes('.studio-node-legend') && /\.studio-group-rest\s*\{[^}]*white-space:\s*nowrap/.test(css));
   const g1 = cardOf('🚀主组');
@@ -493,6 +616,73 @@ window.confirm = () => true;
     dotsOf('🚀主组').length === 3 && dotsOf('🚀主组')[1].classList.contains('current') && dotsOf('边界组').length === 10,
     dotsOf('🚀主组').length + ' dots');
 
+  // --- the header 组测速 button lifecycle: one authority, one batch ---
+  {
+    const btnOf = tag => cardOf(tag).querySelector('.studio-group-test');
+    const batchGets = () => requests.filter(r => r[0] === 'GET' && r[1].includes('/group/') && r[1].includes('/delay'));
+    const everyCard = [...document.querySelectorAll('article.studio-group')];
+    const stack = cardOf('🚀主组').querySelector('.studio-group-buttons');
+    check('every card carries exactly one 组测速 in the header stack above the edit toggle',
+      everyCard.every(c => c.querySelectorAll('.studio-group-test').length === 1
+        && c.querySelector('.studio-group-test').closest('.studio-group-buttons') !== null)
+        && !!stack && stack.parentElement.classList.contains('studio-group-head')
+        && !!(stack.querySelector('.studio-group-test').compareDocumentPosition(stack.querySelector('.studio-group-toggle')) & 4)
+        && stack.querySelector('.studio-group-toggle').textContent === '编辑'
+        && !cardOf('🚀主组').querySelector('.studio-node-tools .studio-group-test'),
+      everyCard.length + ' cards');
+    check('a disabled or memberless group keeps its 组测速 disabled',
+      btnOf('备份组').disabled === true && btnOf('无匹配组').disabled === true && btnOf('🚀主组').disabled === false,
+      btnOf('备份组').disabled + '/' + btnOf('无匹配组').disabled + '/' + btnOf('🚀主组').disabled);
+    // expanding the accordion and opening the editor never fire a group test
+    const batches0 = batchGets().length;
+    cardOf('🚀主组').querySelector('.studio-group-title').click();
+    cardOf('🚀主组').querySelector('.studio-group-toggle').click();
+    await sleep(3);
+    check('expanding and editing never fire the group test',
+      batchGets().length === batches0 && btnOf('🚀主组').disabled === false && btnOf('🚀主组').textContent === '组测速',
+      batchGets().length - batches0 + ' batches');
+    cardOf('🚀主组').querySelector('.studio-group-toggle').click();
+    cardOf('🚀主组').querySelector('.studio-group-title').click();
+    check('the accordion is collapsed again and still offers the test',
+      cardOf('🚀主组').querySelector('.studio-group-nodes').hidden === true && !btnOf('🚀主组').disabled,
+      cardOf('🚀主组').querySelector('.studio-group-nodes').hidden + '');
+    // the collapsed test runs exactly one batch, keeps the card collapsed and survives a repeat click
+    batchDelay = 30;                        // hold the batch answer so the mid-run state is observable
+    btnOf('大组').click();
+    await sleep(6);
+    check('mid-run the collapsed group test button is disabled and reads 测速中',
+      btnOf('大组').disabled === true && btnOf('大组').textContent === '测速中'
+        && cardOf('大组').querySelector('.studio-group-nodes').hidden === true,
+      btnOf('大组').disabled + '/' + btnOf('大组').textContent);
+    btnOf('大组').click();                   // a repeat click on the disabled control
+    await waitFor(() => el('proxy-status').textContent.includes('0 个节点返回延迟，60 个失败或超时'),
+      'the collapsed-group batch reports');
+    check('rapid repeat clicks run exactly one batch',
+      batchGets().length === batches0 + 1, batchGets().length - batches0 + ' batches');
+    check('the completed run restores the label and the enabled state',
+      btnOf('大组').disabled === false && btnOf('大组').textContent === '组测速'
+        && cardOf('大组').querySelector('.studio-group-nodes').hidden === true,
+      btnOf('大组').disabled + '/' + btnOf('大组').textContent);
+    // leaving mid-run cancels; the button stays disabled until a fresh read restores it
+    stateDelay = 25; batchDelay = 30;
+    btnOf('🚀主组').click();
+    await sleep(6);
+    el('apps-tab').click();                 // leave mid-run: gen++ invalidates, the dictionary drops
+    await sleep(90);                        // the cancelled run settles its in-flight hop now
+    check('the cancelled run keeps the live button disabled while the dictionary is empty',
+      cardOf('🚀主组').querySelector('.studio-group-test').disabled === true
+        && cardOf('🚀主组').querySelector('.studio-group-test').textContent === '组测速',
+      cardOf('🚀主组').querySelector('.studio-group-test').disabled + '/'
+        + cardOf('🚀主组').querySelector('.studio-group-test').textContent);
+    stateDelay = 0; batchDelay = 0;
+    el('groups-tab').click();               // coming back reads fresh again
+    await waitFor(() => !cardOf('🚀主组').querySelector('.studio-group-test').disabled,
+      'the fresh read re-enables the header test button');
+    check('the fresh read restored the operable state',
+      btnOf('🚀主组').disabled === false && btnOf('🚀主组').textContent === '组测速',
+      btnOf('🚀主组').disabled + '/' + btnOf('🚀主组').textContent);
+  }
+
   // --- the split summary: count, current node and the colored delay are separate spans ---
   check('the selector summary splits count, current node and colored delay',
     sgParts('🚀主组').some(s => s.classList.contains('sg-count') && s.textContent === '3 个节点')
@@ -537,8 +727,26 @@ window.confirm = () => true;
   check('the collapsed panel issued zero diagnostics reads',
     !spans.some(s => /\/(connections|rules|providers\/rules|providers\/proxies|version|configs)$/.test(s[1])),
     spans.length + ' spans so far');
+  // --- A10: the header version line and the last hot-install record ---
+  const meta = name => document.querySelector(`meta[name="${name}"]`)?.content || '';
+  const expectedVersion = `WebUI ${meta('studio-version')}（${meta('studio-version-code')}）· 模块 ${meta('studio-version')}（${meta('studio-version-code')}）· 一致`;
+  check('the header carries the version and last-install lines', !!el('diag-version') && !!el('diag-install'));
+  check('the header version line reports the built version as matched before opening',
+    el('diag-version').textContent === expectedVersion, el('diag-version').textContent);
+  check('the collapsed panel read no hot-install record yet', hotCats.length === 0, hotCats.length + ' cats');
+  const builtWhitelist = fs.readFileSync(path.join(webroot, 'whitelist.js'), 'utf8');
+  check('the built whitelist carries the studio hot-install path and all three fixed records',
+    builtWhitelist.includes("'/data/adb/sh_singbox_studio/runtime/hot-install.status'")
+    && !builtWhitelist.includes('sh_singbox_test')
+    && ['failed: previous version restored', 'ready: no reboot required; core not started', 'pending: awaiting module activation']
+      .every(text => builtWhitelist.includes(text)));
   diag.querySelector('summary').click();   // expand: the one serial pass runs on demand
   await waitFor(() => el('diag-status').textContent.includes('诊断已更新'), 'the first open runs one diagnostics pass');
+  check('opening the panel read the hot-install record once via the studio data path',
+    hotCats.length === 1 && hotCats[0] === "/system/bin/cat '/data/adb/sh_singbox_studio/runtime/hot-install.status'",
+    hotCats.join(' | '));
+  check('the record maps to the fixed Chinese text',
+    el('diag-install').textContent === '上次热安装完成：无需重启，安装时未启动核心。', el('diag-install').textContent);
   const first = spans.filter(s => s[0] === 'GET' && /\/(connections|rules|providers\/rules|providers\/proxies|version|configs)$/.test(s[1]));
   check('the pass reads each diagnostics endpoint exactly once', first.length === 6, first.length + ' reads');
   check('the pass runs in the fixed column order',
@@ -584,6 +792,13 @@ window.confirm = () => true;
   const diagGroup = el('diag-group');
   check('the group filter lists the page groups',
     [...diagGroup.options].some(o => o.value === '🚀主组') && [...diagGroup.options].some(o => o.value === '🤖AI'));
+  check('the fixed direct outbound renders no standalone card while every other group stays',
+    !cardOf('direct') && el('builtins').dataset.hiddenDirect === '1'
+      && !!cardOf('🤖AI') && ['🚀主组', '备份组', '无匹配组', '边界组', '大组', '超大组'].every(tag => !!cardOf(tag)),
+    el('builtins').dataset.hiddenDirect + ' flag');
+  check('the diagnostics group filter keeps the hidden direct exactly once',
+    [...diagGroup.options].filter(o => o.value === 'direct').length === 1,
+    [...diagGroup.options].map(o => o.value).join(','));
   diagGroup.value = '🚀主组';
   diagGroup.dispatchEvent(new window.Event('change'));
   await waitFor(() => connRows().length === 20, 'the exact group filter narrows to its chains');
@@ -691,6 +906,8 @@ window.confirm = () => true;
     el('diag-search').disabled === true && el('diag-group').disabled === true);
   await waitFor(() => !el('diag-search').disabled && !el('diag-group').disabled, 'the refresh pass completes');
   check('the refresh pass re-read the snapshot', connReads().length === readsBeforeMemory + 1);
+  check('every open or manual refresh read the hot-install record exactly once each',
+    hotCats.length === 3, hotCats.length + ' cats');
   check('a zero or missing memory hides the memory line',
     !connBody().includes('内存') && connBody().includes(liveConns + ' 条连接'), connBody().slice(0, 50));
   check('the filter controls unlock after the pass',
@@ -740,6 +957,10 @@ window.confirm = () => true;
   el('groups-tab').click();             // coming back reloads the open panel
   await waitFor(() => el('diag-status').textContent.includes('诊断已更新'), 'returning to groups reloads the panel');
   check('the reload restored the snapshot', connBody().includes(liveConns + ' 条连接'));
+  const catsAfterReturn = hotCats.length;
+  await sleep(150);
+  check('the hot-install record is never polled in the background', hotCats.length === catsAfterReturn,
+    catsAfterReturn + ' manual reads so far');
 
   // --- a dirty groups draft invalidates the panel too ---
   const g1card = cardOf('🚀主组');
@@ -751,6 +972,10 @@ window.confirm = () => true;
   await waitFor(() => !el('groups-dirty').hidden, 'the groups draft is dirty');
   await waitFor(() => !connBody().includes('a.example.com'), 'a dirty draft clears the diagnostics panel');
   check('the dirty state cleared the status line', el('diag-status').textContent === '');
+
+  check('the resize observer holds only live previews', roInstances.length === 1
+    && [...roInstances[0].targets].every(t => t.isConnected) && roInstances[0].targets.size >= 3,
+    roInstances[0].targets.size + ' observed');
 
   await Promise.race([window.happyDOM.close().catch(() => {}), sleep(3000)]);
   console.log(`${pass} passed, ${fail} failed`);

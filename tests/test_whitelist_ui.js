@@ -41,6 +41,13 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
       widgets + '      <div class="ovs"><label class="master">热点与 USB 共享代理');
     assert.notEqual(html, before);
   }
+  if (arguments[0]?.diag) {
+    // Mirrors the build: the runtime diagnostics panel rides in the body,
+    // carrying the version and last-install header lines.
+    html = html.replace('</body>', '      ' +
+      fs.readFileSync(path.join(__dirname, '../studio-diag.html'), 'utf8').trimEnd() + '\n    </body>');
+    assert.ok(html.includes('id="diag-version"'));
+  }
   const window = new Window({settings:{disableJavaScriptFileLoading:true,disableCSSFileLoading:true}});
   const trafficSockets = [];
   if (traffic) window.WebSocket = class {  // the page must talk to this fake socket only
@@ -55,6 +62,13 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
     route:{name:'家庭局域网',enabled:false,outbound:'Home LAN',ip_cidr:[],direct_wifi_ssid:[]}}];
   const document = window.document;
   document.body.innerHTML = html.split('<body>')[1].split('</body>')[0];
+  // The version check only runs when the build stamped the head meta, so
+  // tests opt in by planting the two meta tags the release carries;
+  // versionHead plants raw head HTML for malformed or duplicated metas.
+  if (arguments[0]?.versionMeta)
+    document.head.innerHTML = `<meta name="studio-version" content="${arguments[0].versionMeta.version}">` +
+      `<meta name="studio-version-code" content="${arguments[0].versionMeta.code}">`;
+  else if (arguments[0]?.versionHead) document.head.innerHTML = arguments[0].versionHead;
   const elements = new Proxy({}, {get:(_,id) => document.getElementById(id)});
   Object.defineProperty(elements['app-scroll'],'clientHeight',{value:348});
   window.HTMLElement.prototype.fire = async function (event) {
@@ -77,9 +91,18 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
   const frames = [], calls = { list: 0, service:'on', failService:false };
   window.requestAnimationFrame = fn => frames.push(fn);
   const pm = {
-    listPackages(type) { calls.list++; assert.equal(type, 'all'); return JSON.stringify(['com.example.keep', 'com.example.system', 'android']); },
+    // f0.installed drives a fully synthetic device inventory (a real-world
+    // load test can list hundreds of packages); the default stays the
+    // classic three-entry fixture.
+    listPackages(type) {
+      calls.list++; assert.equal(type, 'all');
+      return JSON.stringify(f0.installed ? [...new Set(f0.installed.map(a => a.packageName))]
+        : ['com.example.keep', 'com.example.system', 'android']);
+    },
     getPackagesInfo(names) {
-      assert.ok(JSON.parse(names).length <= 80);
+      const wanted = JSON.parse(names);
+      assert.ok(wanted.length <= 80);
+      if (f0.installed) return JSON.stringify(f0.installed.filter(a => wanted.includes(a.packageName)));
       return JSON.stringify([
         { packageName: 'com.example.keep', appLabel: '<img src=x onerror=bad()>', isSystem: false, userId: 0 },
         { packageName: 'com.example.keep', appLabel: '<img src=x onerror=bad()>', isSystem: false, userId: 10 },
@@ -91,13 +114,35 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
     window.ksu = {
       exec(command, options, callback) {
         commands.push(command); assert.equal(options, '{}');
-        const script = command.includes('shared-settings.sh') ? 'shared-settings' : command.includes('subscriptions.sh') ? 'subscriptions' : command.includes('service-control.sh') ? 'service-control' : command.includes('studio-link.sh') ? 'studio-link' : command.includes('studio-traffic.sh') ? 'studio-traffic' : command.includes("'list'") ? 'app-whitelist' : command.includes('home-settings.sh') ? 'home-settings' : command.includes('app-routes.sh') ? 'app-routes' : 'policy-settings';
+        if (command.includes('hot-install.status')) {
+          // The one-shot hot-install record read: a plain read-only cat of
+          // the status file the install scripts maintain.
+          assert.equal(command, "/system/bin/cat '/data/adb/sh_singbox_test/runtime/hot-install.status'");
+          calls.hotInstalls = (calls.hotInstalls || 0) + 1;
+          const mode = f0.hotInstall;
+          if (mode === 'fail') window[callback](1, '', 'Synthetic hot-install failure');
+          else window[callback](0, mode || '', '');
+          return;
+        }
+        const script = command.includes('shared-settings.sh') ? 'shared-settings' : command.includes('module.prop') ? 'module-prop' : command.includes('subscriptions.sh') ? 'subscriptions' : command.includes('service-control.sh') ? 'service-control' : command.includes('studio-link.sh') ? 'studio-link' : command.includes('studio-traffic.sh') ? 'studio-traffic' : command.includes("'list'") ? 'app-whitelist' : command.includes('home-settings.sh') ? 'home-settings' : command.includes('app-routes.sh') ? 'app-routes' : 'policy-settings';
         if (script === 'studio-link') {
           assert.equal(command, '/system/bin/sh /data/adb/modules/A_sh_singbox_copy_test/scripts/studio-link.sh read');
           calls.link = (calls.link || 0) + 1;
         } else if (script === 'studio-traffic') {
           assert.equal(command, '/system/bin/sh /data/adb/modules/A_sh_singbox_copy_test/scripts/studio-traffic.sh');
           calls.traffic = (calls.traffic || 0) + 1;
+        } else if (script === 'module-prop') {
+          // The observational version probe: one fixed read-only sed.
+          assert.equal(command, '/system/bin/sh -c ' + core.shellQuote(
+            "sed -n '/^version=/p;/^versionCode=/p' " + core.shellQuote('/data/adb/modules/A_sh_singbox_copy_test/module.prop')));
+          calls.versionReads = (calls.versionReads || 0) + 1;
+          const prop = calls.versionProp !== undefined ? calls.versionProp : f0.versionProp;
+          const fail = prop === 'fail';
+          const text = fail ? '' : prop || '';
+          const respond = () => window[callback](fail ? 1 : 0, text, fail ? 'Synthetic prop failure' : '');
+          if (f0.versionDelay) setTimeout(respond, f0.versionDelay);
+          else queueMicrotask(respond);
+          return;
         } else assert.ok(command.startsWith(`/system/bin/sh '/data/adb/modules/A_sh_singbox_copy_test/scripts/${script}.sh' `));
         let errno = 0, output = '', error = '';
         const target = command.includes("'defaults'") ? 'defaults' : 'custom';
@@ -124,6 +169,7 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
             calls.update=JSON.parse(Buffer.from(arg,'base64').toString());
             if (f0.updateMode === 'hang') { pendingUpdates.push(() => window[callback](0,'{}','')); return; }
             if (f0.updateMode === 'fail') { errno = 1; error = '更新失败：控制器鉴权失败。\n'; }
+            if (f0.updateMode === 'forge') { errno = 1; error = 'WebUI 与模块版本不一致，已阻止修改订阅来源：伪造的 stderr 前缀。\n'; }
             if (f0.updateMode === 'raw') { errno = 1; error = 'curl: (7) Failed to connect to 127.0.0.1 port 9090: Connection refused\n'; }
             if (f0.updateMode === 'leak') { errno = 1; error = '更新失败：https://user:token@host.example/subscription。\n'; }
             else output = '{}';
@@ -490,13 +536,28 @@ test('full and fragment import helps state the exact takeover rules',async()=>{
   await e['subscriptions-tab'].fire('click');
   e['sub-full'].checked=true; await e['sub-full'].fire('change');
   assert.ok(!e['sub-full-help'].hidden);
-  assert.match(e['sub-full-help'].textContent,/优先于所有散装配置和订阅来源，不与任何设置叠加/);
+  // Short notice: trusted JSON, the takeover path and the no-stacking rule stay on the page.
+  assert.match(e['sub-full-help'].textContent,/仅导入可信的独立 JSON/);
   assert.match(e['sub-full-help'].textContent,/config\/config\.json/);
+  assert.match(e['sub-full-help'].textContent,/不叠加/);
   e['sub-full'].checked=false; e['sub-fragment'].checked=true; await e['sub-fragment'].fire('change');
   assert.ok(!e['sub-fragment-help'].hidden);
-  assert.match(e['sub-fragment-help'].textContent,/providers\.json/);
-  assert.match(e['sub-fragment-help'].textContent,/非空时优先于订阅页来源，两者不合并/);
-  assert.match(e['sub-fragment-help'].textContent,/默认模板不受影响/);
+  assert.match(e['sub-fragment-help'].textContent,/按原文件名替换同名文件/);
+  assert.match(e['sub-fragment-help'].textContent,/providers\.json 非空时优先于订阅来源、不合并/);
+  // The detailed rules, every filename and the relative-path note ride in the help chapter.
+  assert.match(e['help-sub-full'].textContent,/优先于所有散装配置和订阅来源，不与任何设置叠加/);
+  assert.match(e['help-sub-full'].textContent,/相对路径以模块数据目录为准/);
+  assert.match(e['help-sub-fragment'].textContent,/base\.json、dns\.json、route\.json、groups\.json、include-packages\.json、home-network\.json 或 policy\.json/);
+  assert.match(e['help-sub-fragment'].textContent,/非空时优先于订阅页来源，两者不合并/);
+  assert.match(e['help-sub-fragment'].textContent,/默认模板不受影响/);
+  // The remote tab carries a visible trusted-address reminder pointing at the remote chapter.
+  e['sub-fragment'].checked=false; await e['sub-fragment'].fire('change');
+  await e['sub-remote'].fire('click');
+  assert.ok(!e['sub-remote-fields'].hidden);
+  assert.match(e['sub-remote-fields'].textContent,/仅添加可信地址/);
+  assert.ok(e['sub-remote-fields'].querySelector('button[data-help="help-sub-remote"]'));
+  assert.match(e['help-sub-remote'].textContent,/远程订阅可设置更新周期/);
+  assert.match(e['help-sub-remote'].textContent,/请确认新地址可信/);
 });
 
 test('local configuration opens a private read-only viewer; deletion is folded and confirmed',async()=>{
@@ -582,9 +643,10 @@ test('modern KSU bridge renders labels safely and preserves missing packages on 
   const f = fixture(); await loaded(f);
   const e = f.elements;
   assert.equal(e.apps.children.length, 3);
-  const row = [...e.apps.children].find(r => r.children[1].children[1].textContent === 'com.example.keep');
-  assert.equal(row.children[1].children[0].firstChild.textContent, '<img src=x onerror=bad()>');
+  const row = [...e.apps.children].find(r => r.querySelector('.app-pkg').textContent === 'com.example.keep');
+  assert.equal(row.querySelector('.app-name').textContent, '<img src=x onerror=bad()>');
   assert.equal(row.children[1].children.length, 2);
+  assert.equal(row.querySelector('small').children.length, 2);
   assert.match(row.title, /0、10/);
   assert.equal(row.children[2].src, 'ksu://icon/com.example.keep');
   assert.equal(row.children[2].loading, 'lazy');
@@ -1027,7 +1089,7 @@ test('old overrides are managed in Rules and survive independent whitelist saves
   e['apps-tab'].click(); assert.ok(e['apps-save'].disabled);
   // A LAN draft lights the apps save; committing it keeps the deletion
   // draft at home and sends the committed record untouched.
-  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   const lan=row('org.missing.app').querySelector('.app-lan input');
   lan.checked=true; await lan.fire('change');
   assert.ok(!e['apps-save'].disabled);
@@ -1473,7 +1535,11 @@ test('Clash YAML and YML files import with no accept filter and kept restriction
   // No accept attribute: Android file choosers must not grey out .yml files
   // by MIME; the JS extension whitelist below still bounds the selection.
   assert.ok(!e['sub-file'].hasAttribute('accept'));
-  assert.match(e['sub-node-help'].textContent,/Clash 配置的 proxies/);
+  // The page notice keeps only the short line; the full local-format detail rides in help-sub-clash.
+  assert.match(e['sub-node-help'].textContent,/YAML\/YML、JSON、TXT · 仅导入节点/);
+  assert.match(e['help-sub-clash'].textContent,/Clash 配置的 proxies/);
+  assert.match(e['help-sub-clash'].textContent,/每项含 type、name、server、port/);
+  assert.match(e['help-sub-clash'].textContent,/JSON 支持单节点、数组或 outbounds/);
   const clash='# Clash 导出\nproxies:\n  - {name: us, type: socks5, server: 192.0.2.1, port: 8388}\n';
   const pick=(name)=>{const file=new f.window.File([clash],name,{type:''});
     Object.defineProperty(e['sub-file'],'files',{value:[file],configurable:true,writable:true});
@@ -1673,11 +1739,17 @@ test('overview network strategy drafts save, clear back to inheritance and reloa
   const select=e['network-strategy'], save=e['network-save'];
   assert.ok(!select.disabled && select.value==='ipv4_only');
   assert.ok(save.disabled, 'a committed draft must not be saveable again');
-  assert.match(e['network-hint'].textContent,/不叠加/);
+  // The hint keeps only the short texts: a non-inherited choice carries
+  // the custom-template risk plus the restart note - every other limit
+  // and risk rides in help-overview-ip instead.
+  assert.match(e['network-hint'].textContent,/定制 DNS 或路由模板时构建会被拒绝/);
+  assert.match(e['network-hint'].textContent,/保存后需重启核心/);
+  assert.doesNotMatch(e['network-hint'].textContent,/不叠加/, 'the full limits moved into help');
   assert.ok(f.commands.every(c => !c.includes("'check' 'custom'")), 'reading state never sends drafts');
   // Draft through check + save, exactly like the rules/groups editors.
   select.value='prefer_ipv6'; await select.fire('change');
   assert.ok(!save.disabled);
+  assert.match(e['network-hint'].textContent,/定制 DNS 或路由模板时构建会被拒绝/, 'a non-inherited draft keeps the custom-template risk');
   await save.fire('click');
   assert.equal(f.saves.at(-1).policy.network.ip_strategy,'prefer_ipv6');
   assert.equal(f.checks.at(-1).policy.network.ip_strategy,'prefer_ipv6');
@@ -1685,7 +1757,14 @@ test('overview network strategy drafts save, clear back to inheritance and reloa
   assert.ok(save.disabled, 'the save commits the draft');
   assert.equal(select.value,'prefer_ipv6');
   // Restoring inheritance deletes the field instead of writing prefer_ipv4
-  // and must not overwrite any other section.
+  // and must not overwrite any other section. The inherited state keeps
+  // the bare restart note only.
+  select.value=''; await select.fire('change');
+  assert.ok(!save.disabled);
+  assert.equal(e['network-hint'].textContent,'保存后需重启核心。');
+  // A fresh non-inherited choice puts the custom-template risk right back.
+  select.value='ipv4_only'; await select.fire('change');
+  assert.match(e['network-hint'].textContent,/定制 DNS 或路由模板时构建会被拒绝/);
   select.value=''; await select.fire('change');
   assert.ok(!save.disabled);
   await save.fire('click');
@@ -1725,11 +1804,23 @@ test('managed app rows mark automatic FakeIP and save LAN drafts with the policy
     {package:'com.example.system',mode:'follow'},
     {package:'org.missing.app',mode:'override',target:{kind:'builtin',tag:'direct'}}]});
   await loaded(f); const e=f.elements;
-  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   // Only an override onto a live selector group is forced onto FakeIP.
-  assert.equal(row('com.example.keep').querySelector('.app-fakeip').textContent,'自动 FakeIP');
+  // The visible marker is just 'FakeIP' now - the full wording stays on
+  // the row's title tooltip.
+  assert.equal(row('com.example.keep').querySelector('.app-fakeip').textContent,'FakeIP');
+  assert.match(row('com.example.keep').title,/按当前配置预期自动经 FakeIP 解析，非运行时证明/);
   assert.ok(!row('com.example.system').querySelector('.app-fakeip'));
   assert.ok(!row('org.missing.app').querySelector('.app-fakeip'));
+  // The name lives in its own span; the status badge moved to the package
+  // line, never inside the title row nor clipped by its ellipsis.
+  assert.equal(row('com.example.keep').querySelector('.app-name').textContent,'<img src=x onerror=bad()>');
+  assert.ok(!row('com.example.system').querySelector('strong .app-badge'));
+  assert.ok(!row('com.example.system').querySelector('strong .app-fakeip'));
+  assert.equal(row('com.example.system').querySelector('small .app-badge').textContent,'系统');
+  assert.equal(row('com.example.keep').querySelector('small .app-badge').textContent,'用户');
+  assert.equal(row('org.missing.app').querySelector('small .app-badge').textContent,'未找到');
+  assert.equal(row('com.example.system').querySelector('small .app-pkg').textContent,'com.example.system');
   // The LAN switch exists for taken-over follow apps and proxy overrides
   // only; the direct override and any unmanaged package never get one.
   assert.ok(row('com.example.keep').querySelector('.app-lan input'));
@@ -1761,6 +1852,52 @@ test('managed app rows mark automatic FakeIP and save LAN drafts with the policy
   assert.equal(before,'已选 3 / 3','the selection never moved while toggling LAN');
 });
 
+test('the app header shares the row grid and the LAN cell toggles on its own', async () => {
+  const f=fixture({packages:['com.example.keep','com.example.system','org.missing.app'],
+    legacyApps:[
+    {package:'com.example.keep',mode:'override',target:{kind:'builtin',tag:'主组'}},
+    {package:'com.example.system',mode:'follow'},
+    {package:'org.missing.app',mode:'override',target:{kind:'builtin',tag:'direct'}}]});
+  await loaded(f); const e=f.elements;
+  // The header sits directly above the scroller, labelling the three columns.
+  const head=e['app-scroll'].previousElementSibling;
+  assert.ok(head && head.classList.contains('app-head'), 'the header is the scroller\'s previous sibling');
+  assert.equal(head.children.length,3);
+  assert.equal(head.children[0].textContent,'应用信息');
+  assert.equal(head.children[1].textContent,'禁内网');
+  assert.equal(head.children[2].textContent,'接管');
+  // happy-dom loads no CSS: the alignment guarantee is the shared template
+  // every cell places itself into, read straight from the stylesheet.
+  const css=fs.readFileSync(path.join(webroot,'style.css'),'utf8');
+  // Both action columns share ONE fixed expression: a minmax(42px, auto)
+  // would let a bigger font widen a header label alone and shift the rows.
+  assert.match(css,/\.app-head, \.app \{\s*display: grid;\s*grid-template-columns: 34px minmax\(0, 1fr\) max\(42px, 2\.4rem\) max\(42px, 2\.4rem\);/,
+    'header and rows share one grid template with fixed action columns');
+  assert.match(css,/\.app-head \{[^}]*white-space: nowrap;[^}]*\}/, 'the header labels never wrap');
+  assert.match(css,/column-gap: 5px; align-items: center;/, 'the shared gaps slim down for 320px screens');
+  assert.match(css,/\.app \{ position: absolute; left: 0; right: 0; border-bottom:/, 'the row carries no second gap of its own');
+  assert.match(css,/\.app-head-info \{ grid-column: 1 \/ span 2; grid-row: 1; \}/, 'the info label spans icon + name');
+  assert.match(css,/\.app-head-lan \{ grid-column: 3; grid-row: 1;/, 'the LAN header claims column 3');
+  assert.match(css,/\.app input\[type=checkbox\] \{ grid-column: 4; grid-row: 1;/, 'the takeover checkbox claims column 4');
+  assert.match(css,/\.app-lan \{[^}]*min-height: min\(42px, 100%\);/, 'the LAN tap target is at least 42px, never taller than its row');
+  // The LAN cell carries no text of its own; the box keeps its aria-label.
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
+  const cell=row('com.example.system').querySelector('.app-lan');
+  assert.equal(cell.textContent,'');
+  const aria=cell.querySelector('input').getAttribute('aria-label');
+  assert.ok(aria.startsWith('限制 ') && aria.endsWith(' 访问局域网'), 'the box keeps its own label: ' + aria);
+  // One tap anywhere in the cell toggles only the restriction: the row's
+  // takeover checkbox never moves and no save command goes out.
+  const take=row('com.example.system').querySelector('input[type=checkbox]');
+  const taken=take.checked;
+  const commandsBefore=f.commands.length;
+  cell.click();
+  assert.ok(cell.classList.contains('on'));
+  assert.ok(cell.querySelector('input').checked);
+  assert.equal(take.checked, taken, 'the takeover checkbox is untouched');
+  assert.equal(f.commands.length, commandsBefore, 'a LAN draft sends no command');
+});
+
 test('FakeIP markers follow the first pure package rule, not the legacy apps alone', async () => {
   const f=fixture({
     packages:['com.example.keep','com.example.system','com.missing.late','org.missing.app'],
@@ -1773,7 +1910,7 @@ test('FakeIP markers follow the first pure package rule, not the legacy apps alo
       {packages:['org.missing.app'],outbound:'主组'}]},state:'unavailable'}});
   await loaded(f); await new Promise(r=>setTimeout(r,0));
   const e=f.elements;
-  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   // A real package rule onto a live selector marks the app with empty
   // legacy apps; no app record is created anywhere.
   assert.ok(row('com.example.keep').querySelector('.app-fakeip'));
@@ -1796,7 +1933,7 @@ test('FakeIP markers need the package actually taken over', async () => {
     {id:'r2',name:'已接管',enabled:true,priority:'high',type:'package_name',values:['org.missing.app'],target:{kind:'builtin',tag:'主组'}}]});
   await loaded(f); await new Promise(r=>setTimeout(r,0));
   const e=f.elements;
-  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   // com.example.system is installed but not in the include list: never marked.
   assert.ok(!row('com.example.system').querySelector('.app-fakeip'));
   // A taken-over package still in the config is marked even uninstalled.
@@ -1810,7 +1947,7 @@ test('FakeIP markers need the package actually taken over', async () => {
 
 test('FakeIP markers stay off for a disabled policy, the fallback target and complete configs', async () => {
   const rules=[{id:'r1',name:'指定',enabled:true,priority:'high',type:'package_name',values:['com.example.keep'],target:{kind:'builtin',tag:'主组'}}];
-  const row=e => pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=e => pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   {
     const f=fixture({rules}); await loaded(f); const e=f.elements;
     assert.ok(row(e)('com.example.keep').querySelector('.app-fakeip'));
@@ -1847,7 +1984,7 @@ test('independent LAN switches cover plain managed packages and commit only the 
     routes:{template:{rules:[{packages:['org.missing.app'],outbound:'主组'}]},state:'unavailable'}});
   await loaded(f); await new Promise(r=>setTimeout(r,0));
   const e=f.elements;
-  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   // Plain managed packages (rule-targeted and template-routed alike) get
   // the switch with no legacy app record; the unmanaged row never does.
   assert.ok(row('com.example.keep').querySelector('.app-lan input'));
@@ -1887,7 +2024,7 @@ test('LAN and strategy coexist in one network field across saves and reloads', a
     rules:[{id:'r1',name:'指定',enabled:true,priority:'high',type:'package_name',values:['com.example.keep'],target:{kind:'builtin',tag:'主组'}}]});
   await loaded(f); await new Promise(r=>setTimeout(r,0));
   const e=f.elements;
-  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   assert.equal(e['network-strategy'].value,'ipv4_only');
   assert.ok(row('com.example.keep').querySelector('.app-lan input').checked);
   assert.ok(!row('com.example.system').querySelector('.app-lan input').checked);
@@ -1931,7 +2068,7 @@ test('the rules save neither carries nor overwrites LAN drafts', async () => {
     network:{ip_strategy:'ipv4_only',lan_packages:['com.example.keep']}});
   await loaded(f); await new Promise(r=>setTimeout(r,0));
   const e=f.elements;
-  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   // Drafts on both stores at once: a flag on the legacy record and a new
   // independent entry, plus a rule draft on the rules page.
   const system=row('com.example.system').querySelector('.app-lan input');
@@ -1961,7 +2098,7 @@ test('tapping the LAN control never toggles the row takeover checkbox', async ()
   const f=fixture();
   await loaded(f); await new Promise(r=>setTimeout(r,0));
   const e=f.elements;
-  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   // Empty apps, empty rules and no template hit: a plain taken-over
   // package riding the default outbound still gets the switch, while the
   // installed unmanaged package never does.
@@ -1970,7 +2107,10 @@ test('tapping the LAN control never toggles the row takeover checkbox', async ()
   assert.ok(takeover.checked && !box.checked);
   assert.ok(!row('com.example.system').querySelector('.app-lan'));
   assert.ok(row('org.missing.app').querySelector('.app-lan'));
-  assert.equal(lan.textContent,'限制内网');
+  // The cell itself carries no text any more (the header's 禁内网 column
+  // names it): the box's aria-label is the only wording left.
+  assert.equal(lan.textContent,'');
+  assert.match(box.getAttribute('aria-label'),/访问局域网$/);
   // A real tap on the checkbox itself: one native toggle and one change,
   // with no second flip from the wrapper and no takeover flip.
   box.click();
@@ -1991,7 +2131,7 @@ test('the network strategy survives selection-only and LAN saves without being r
   await loaded(f); const e=f.elements;
   // A selection-only save keeps using save-apps, so policy.json and its
   // network field are never part of that request.
-  const keep=[...e.apps.children].find(r => r.querySelector('.app-text small').textContent==='com.example.keep');
+  const keep=[...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent==='com.example.keep');
   const box=keep.children[0];
   box.checked=false; await box.fire('change');
   await e['apps-save'].fire('click');
@@ -2000,13 +2140,13 @@ test('the network strategy survives selection-only and LAN saves without being r
   assert.equal(f.saves.at(-1).policy.network.ip_strategy,'ipv4_only');
   assert.equal(e['network-strategy'].value,'ipv4_only');
   // A LAN save rides the whole policy: the committed strategy stays.
-  const lan=[...e.apps.children].find(r => r.querySelector('.app-text small').textContent==='com.example.system').querySelector('.app-lan input');
+  const lan=[...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent==='com.example.system').querySelector('.app-lan input');
   lan.checked=true; await lan.fire('change');
   await e['apps-save'].fire('click');
   assert.equal(f.saves.at(-1).policy.network.ip_strategy,'ipv4_only');
   assert.deepEqual(f.saves.at(-1).policy.apps,[{package:'com.example.system',mode:'follow',lan:true}]);
   // The LAN draft also drives the pending marker while staged.
-  const re=[...e.apps.children].find(r => r.querySelector('.app-text small').textContent==='com.example.system').querySelector('.app-lan input');
+  const re=[...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent==='com.example.system').querySelector('.app-lan input');
   re.checked=false; await re.fire('change');
   assert.ok(!e['apps-save'].disabled);
   re.checked=true; await re.fire('change');
@@ -2017,7 +2157,7 @@ test('rules, LAN restrictions and the strategy coexist through the whole save ch
   const f=fixture({packages:['com.example.keep','com.example.system','org.missing.app']});
   await loaded(f); await new Promise(r=>setTimeout(r,0));
   const e=f.elements;
-  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text small').textContent===pkg);
+  const row=pkg => [...e.apps.children].find(r => r.querySelector('.app-text .app-pkg').textContent===pkg);
   // 1. Rules page: create a real package rule onto the live selector group.
   await e['rules-tab'].fire('click');
   e['add-rule'].click();
@@ -2073,4 +2213,630 @@ test('rules, LAN restrictions and the strategy coexist through the whole save ch
       file, path.join(__dirname,'../assets/bin/yq')],{encoding:'utf8'});
     assert.equal(check.status,0,`validate-policy.sh rejected the policy: ${check.stderr}`);
   } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+});
+
+test('a help jump opens the in-page section and the back button restores the apps page', async () => {
+  const packages = Array.from({length: 2000}, (_, i) => `org.synthetic.p${String(i).padStart(4, '0')}`);
+  const f = fixture({packages}); await loaded(f);
+  const e = f.elements;
+  const first = e.apps.children[0];
+  first.children[0].checked = !first.children[0].checked;
+  await first.children[0].fire('change');
+  assert.equal(e['apps-save'].disabled, false);
+  e.search.value = 'org.synthetic.p1'; await e.search.fire('input');
+  e['app-scroll'].scrollTop = 4200; await e['app-scroll'].fire('scroll'); f.paint();
+  f.window.scrollTo(0, 300);
+  const filtered = e.apps.children.length;
+  assert.ok(filtered > 0 && filtered < 25);
+  const root = e['apps-help'], chapter = e['help-apps'], back = e['help-back'];
+  const mainEl = root.closest('main');
+  const trigger = e['apps-panel'].querySelector('button[data-help="help-apps"]');
+  assert.ok(trigger && trigger.type === 'button');
+  const commandsBefore = f.commands.length;
+  assert.ok(back.hidden && !root.open && !chapter.open && !root.hidden);
+  trigger.click();
+  assert.ok(!back.hidden);
+  assert.ok(parseFloat(mainEl.style.paddingBottom) >= 60);  // scroll room so the fixed back button cannot cover the last lines
+  assert.ok(root.open && chapter.open && !root.hidden);  // the apps root stays visible in place
+  const summary = [...chapter.children].find(el => el.tagName === 'SUMMARY');
+  assert.ok(summary && summary.classList.contains('help-flash'));
+  assert.equal(f.commands.length, commandsBefore);
+  back.click();
+  assert.ok(back.hidden);
+  assert.ok(!root.open && !chapter.open && !root.hidden);
+  assert.equal(mainEl.style.paddingBottom, '');  // the extra scroll room is removed on cleanup
+  assert.equal(e.search.value, 'org.synthetic.p1');
+  assert.equal(e.apps.children.length, filtered);
+  assert.ok(!e['apps-save'].disabled);
+  assert.equal(e['app-scroll'].scrollTop, 4200);
+  assert.equal(f.window.scrollY, 300);
+  assert.equal(f.window.document.activeElement, trigger);
+  assert.equal(f.commands.length, commandsBefore);
+  assert.equal(f.saves.length, 0);
+  // manual pre-expansion rides in the snapshot; switching pages restores the open states and the offset
+  root.open = true;
+  trigger.click();
+  assert.ok(!back.hidden);
+  assert.ok(parseFloat(mainEl.style.paddingBottom) >= 60);
+  await e['overview-tab'].fire('click');
+  assert.ok(back.hidden && !e['overview-help'].hidden && e['apps-help'].hidden);
+  assert.equal(mainEl.style.paddingBottom, '');  // the page switch cleans up too
+  await e['apps-tab'].fire('click');
+  assert.equal(f.window.scrollY, 300);
+  assert.ok(back.hidden);
+  assert.ok(root.open && !chapter.open);  // the manual pre-expansion is restored, the jump's expansion undone
+  assert.ok(!e['apps-save'].disabled);  // switching pages never reads or drops the draft
+  assert.equal(f.saves.length, 0);
+});
+
+test('every help entry points at a unique anchor and the IP button round-trips', async () => {
+  const f = fixture(); await loaded(f);
+  const e = f.elements;
+  const entries = [...f.window.document.querySelectorAll('button[data-help]')];
+  for (const need of ['help-overview-ip', 'help-apps', 'help-groups', 'help-rules', 'help-sub', 'help-sub-full', 'help-sub-fragment', 'help-sub-remote', 'help-logs'])
+    assert.ok(entries.some(b => b.getAttribute('data-help') === need), `the ${need} entry is required`);
+  assert.equal(new Set(entries.map(b => b.getAttribute('data-help'))).size, entries.length, 'every entry keeps its own anchor');
+  const dev = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
+  const studio = fs.readFileSync(path.join(__dirname, '../studio-help.html'), 'utf8');
+  const start = dev.indexOf('    <details class="help" id="overview-help">');
+  const block = dev.slice(start, dev.indexOf('  </main>', start));
+  const ids = source => [...source.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
+  const devIds = ids(block), studioIds = ids(studio);
+  for (const button of entries) {
+    const target = button.getAttribute('data-help');
+    assert.ok(button.type === 'button' && button.getAttribute('aria-label'), `${target} needs type=button and an aria-label`);
+    assert.equal(devIds.filter(id => id === target).length, 1, `${target} must be unique in the dev help block`);
+    assert.equal(studioIds.filter(id => id === target).length, 1, `${target} must be unique in studio-help.html`);
+  }
+  await e['overview-tab'].fire('click');
+  const ip = entries.find(b => b.getAttribute('data-help') === 'help-overview-ip');
+  const root = e['overview-help'], overview = e['help-overview'], paragraph = e['help-overview-ip'], back = e['help-back'];
+  assert.ok(back.hidden && !root.open && !overview.open && !root.hidden && root.closest('main'));
+  ip.click();
+  assert.ok(!back.hidden);
+  assert.ok(root.open && overview.open && !root.hidden && root.closest('main'));
+  assert.ok(paragraph.classList.contains('help-flash'));
+  // a second legal jump relocates and re-highlights while the first snapshot survives
+  const runtime = entries.find(b => b.getAttribute('data-help') === 'help-overview-runtime');
+  const runtimeParagraph = e['help-overview-runtime'];
+  runtime.click();
+  assert.ok(runtimeParagraph.classList.contains('help-flash'));  // the new target is highlighted
+  assert.ok(!paragraph.classList.contains('help-flash'));  // the old highlight is cleared
+  assert.ok(!back.hidden && root.open && overview.open);
+  back.click();
+  assert.ok(back.hidden);
+  assert.ok(!root.open && !overview.open && !root.hidden);
+  assert.equal(f.window.document.activeElement, ip);  // the first snapshot still owns the round trip
+  const commandsBefore = f.commands.length;
+  for (const bad of ['help-missing-never', 'bad id', 'help-apps']) {  // help-apps lives on another page's root
+    const trigger = f.window.document.createElement('button');
+    trigger.type = 'button';
+    trigger.setAttribute('data-help', bad);
+    e['overview-panel'].appendChild(trigger);
+    trigger.click();
+    trigger.remove();
+    assert.ok(back.hidden && root.closest('main') && !root.open, `${bad} must have no side effects`);
+  }
+  assert.equal(f.commands.length, commandsBefore);
+});
+
+test('every page shows only its own help root; icon-less pages still jump, return and stay read-only', async () => {
+  const f = fixture(); await loaded(f);
+  const e = f.elements, back = e['help-back'];
+  const order = ['groups', 'rules', 'apps', 'subscriptions', 'logs', 'overview'];
+  for (const p of order) {
+    await e[p+'-tab'].fire('click');
+    for (const q of order) assert.equal(e[q+'-help'].hidden, q !== p, `${q}-help visibility on the ${p} page`);
+    assert.ok(back.hidden, 'switching pages alone never shows the back button');
+  }
+  // manual expansion is not a jump: no back button appears
+  e['overview-help'].open = true;
+  assert.ok(back.hidden);
+  e['overview-help'].open = false;
+  const flashed = el => el.classList.contains('help-flash') ||
+    [...el.children].some(c => c.tagName === 'SUMMARY' && c.classList.contains('help-flash'));
+  // the rules toolbar carries a real icon: it jumps with its own button, and the
+  // priority paragraph rides inside the rules root — moved off the page top, no duplicates
+  await e['rules-tab'].fire('click');
+  await new Promise(resolve => setTimeout(resolve, 10));  // let the page's own async loads settle first: no flaky command counts
+  const rulesTrigger = e['rules-panel'].querySelector('button[data-help="help-rules"]');
+  assert.ok(rulesTrigger && rulesTrigger.type === 'button', 'the rules toolbar icon exists');
+  assert.equal(f.window.document.querySelectorAll('[id="rules-priority"]').length, 1, 'rules-priority exists exactly once');
+  assert.ok(e['rules-help'].contains(e['rules-priority']), 'the priority paragraph belongs to the rules help root');
+  const rulesBefore = f.commands.length;
+  rulesTrigger.click();
+  assert.ok(e['rules-help'].open && !e['rules-help'].hidden && !back.hidden, 'rules: the jump locates the chapter in place');
+  assert.ok(e['help-rules'].open && flashed(e['help-rules']), 'rules: the chapter opens and is highlighted');
+  back.click();
+  assert.ok(back.hidden && !e['rules-help'].open && !e['help-rules'].open, 'rules: the back button restores the fold');
+  assert.equal(f.commands.length, rulesBefore, 'rules: jumping and returning read and write nothing');
+  // the subscriptions toolbar carries a real icon too: jump, return, no shell traffic
+  await e['subscriptions-tab'].fire('click');
+  await new Promise(resolve => setTimeout(resolve, 10));  // let the page's own async loads settle first: no flaky command counts
+  const subTrigger = e['subscriptions-panel'].querySelector('button[data-help="help-sub"]');
+  assert.ok(subTrigger && subTrigger.type === 'button', 'the subscriptions toolbar icon exists');
+  const nodeHelpTrigger = e['sub-node-help'].querySelector('button[data-help="help-sub-clash"]');
+  assert.ok(nodeHelpTrigger && nodeHelpTrigger.type === 'button', 'the local-format icon rides in the notice');
+  const subBefore = f.commands.length;
+  subTrigger.click();
+  assert.ok(e['subscriptions-help'].open && !e['subscriptions-help'].hidden && !back.hidden, 'subscriptions: the jump locates the chapter in place');
+  assert.ok(e['help-sub'].open && flashed(e['help-sub']), 'subscriptions: the chapter opens and is highlighted');
+  back.click();
+  assert.ok(back.hidden && !e['subscriptions-help'].open && !e['help-sub'].open, 'subscriptions: the back button restores the fold');
+  assert.equal(f.commands.length, subBefore, 'subscriptions: jumping and returning read and write nothing');
+  // logs: the real icon rides in the group-notice wrapper beside the status
+  // line — never inside it, because showLogs rewrites logs-status textContent
+  await e['logs-tab'].fire('click');
+  await new Promise(resolve => setTimeout(resolve, 10));  // let showLogs' async log read settle first: no flaky command counts
+  const logsTrigger = e['logs-panel'].querySelector('button[data-help="help-logs"]');
+  assert.ok(logsTrigger && logsTrigger.type === 'button', 'the logs icon exists');
+  assert.ok(!e['logs-status'].contains(logsTrigger), 'the logs icon survives the status-line rewrite');
+  const logsBefore = f.commands.length;
+  logsTrigger.click();
+  assert.ok(e['logs-help'].open && !e['logs-help'].hidden && !back.hidden, 'logs: the jump locates the chapter in place');
+  assert.ok(e['help-logs'].open && flashed(e['help-logs']), 'logs: the chapter opens and is highlighted');
+  back.click();
+  assert.ok(back.hidden && !e['logs-help'].open && !e['help-logs'].open, 'logs: the back button restores the fold');
+  assert.equal(f.commands.length, logsBefore, 'logs: jumping and returning read and write nothing');
+  assert.equal(f.saves.length, 0);
+});
+
+test('a synthetic device load end to end: 446 apps, 87 taken over, 16 LAN-restricted, saved to 89', async () => {
+  // One synthetic device: 446 installed apps; the first 87 are already
+  // taken over, 16 of them LAN-restricted, and app.pkg.0 is pinned onto
+  // the live selector group by a real package rule (its override record
+  // rides the legacy apps list: one package explicitly proxied).
+  const TOTAL = 446, CHOSEN = 87, LAN = 16;
+  const pkg = i => 'app.pkg.p' + i;  // packagePattern needs letter-led segments
+  const lanPacks = Array.from({length: LAN}, (_, i) => pkg(i + 1));
+  const f = fixture({
+    packages: Array.from({length: CHOSEN}, (_, i) => pkg(i)),
+    legacyApps: [{package: pkg(0), mode: 'override', target: {kind: 'builtin', tag: '主组'}}],
+    rules: [{id: 'r1', name: '指定代理', enabled: true, priority: 'high', type: 'package_name',
+      values: [pkg(0)], target: {kind: 'builtin', tag: '主组'}}],
+    network: {lan_packages: lanPacks},
+    installed: Array.from({length: TOTAL}, (_, i) =>
+      ({packageName: pkg(i), appLabel: '应用 ' + String(i).padStart(3, '0'), isSystem: i % 4 === 0, userId: 0})),  // zero-padded labels keep the collator order numeric
+
+  });
+  await loaded(f); await new Promise(r => setTimeout(r, 0));
+  const e = f.elements;
+  const row = name => [...e.apps.children].find(r => r.querySelector('.app-pkg').textContent === name);
+  const names = () => [...e.apps.children].map(r => r.querySelector('.app-pkg').textContent);
+  // Virtualized viewport: the list box is 446 rows tall but only a window
+  // of rows exists, never duplicated, and the count line states the load.
+  assert.equal(e.apps.style.height, TOTAL * 58 + 'px');
+  assert.ok(e.apps.children.length > 0 && e.apps.children.length < 20,
+    'only the painted window exists: ' + e.apps.children.length);
+  assert.equal(new Set(names()).size, names().length, 'no row is painted twice');
+  assert.equal(e.count.textContent, '已选 87 / 446');
+  // The first window: pkg.0 is FakeIP-forced (the explicitly proxied
+  // override), and the ten visible restricted apps carry lit switches.
+  assert.equal(row(pkg(0)).querySelector('.app-fakeip').textContent, 'FakeIP');
+  assert.ok(row(pkg(0)).querySelector('.app-lan'), 'the override stays managed');
+  assert.equal([...e.apps.children].filter(r => r.querySelector('.app-lan.on')).length, 10);
+  // Deep scroll repaints the same small window around row 300.
+  e['app-scroll'].scrollTop = 300 * 58; await e['app-scroll'].fire('scroll'); f.paint();
+  assert.ok(e.apps.children.length < 20);
+  assert.equal(names()[0], pkg(295));
+  assert.ok(!row(pkg(295)).querySelector('.app-lan'), 'an untaken row carries no switch');
+  // Selection-only filter narrows to the 87, still virtualized.
+  e.filter.value = 'selected'; await e.filter.fire('change');
+  assert.equal(e.apps.style.height, CHOSEN * 58 + 'px');
+  assert.ok(e.apps.children.length < 20);
+  assert.equal(e.count.textContent, '匹配 87 项 · 已选 87');
+  assert.equal(e['visible-count'].textContent, '匹配 87 项 · 已选 87 / 446');
+  assert.equal(names()[0], pkg(0));
+  // Back to all, deep scroll again, and really check two fresh apps on.
+  e.filter.value = 'all'; await e.filter.fire('change');
+  e['app-scroll'].scrollTop = 300 * 58; await e['app-scroll'].fire('scroll'); f.paint();
+  for (const name of [pkg(295), pkg(296)]) {
+    const box = row(name).children[0];
+    assert.ok(!box.checked);
+    box.checked = true; await box.fire('change');
+  }
+  assert.equal(e.count.textContent, '已选 89 / 446 · 未保存 2 项');
+  assert.ok(!e['apps-save'].disabled);
+  // One save commits exactly 89 packages - never a duplicate request.
+  const savesBefore = f.saves.length;
+  await e['apps-save'].fire('click');
+  assert.equal(f.saves.length, savesBefore + 1);
+  assert.equal(f.saves.at(-1).packages.length, 89);
+  for (const name of [pkg(295), pkg(296)]) assert.ok(f.saves.at(-1).packages.includes(name));
+  assert.equal(f.commands.filter(c => c.includes("'save-apps'")).length, 1, 'exactly one save request');
+  assert.equal(f.calls.list, 1, 'saving never re-lists the device apps');
+  assert.equal(e.count.textContent, '已选 89 / 446');
+  assert.ok(e['apps-save'].disabled);
+  // Leaving and coming back keeps the committed state.
+  await e['rules-tab'].fire('click');
+  await e['apps-tab'].fire('click');
+  assert.equal(e.count.textContent, '已选 89 / 446');
+  assert.equal(f.saves.length, savesBefore + 1);
+  assert.ok(e['apps-save'].disabled);
+  // Re-read: the mock separates the two backend paths - a save only sent
+  // save-apps, while re-reading re-enumerates the device (one more
+  // listPackages pass) and reads the saved 89-package snapshot back.
+  const readsBefore = f.commands.filter(c => c.includes("policy-settings.sh' 'read' 'custom'")).length;
+  await e.reload.fire('click'); await loaded(f);
+  assert.equal(f.calls.list, 2, 'a re-read re-enumerates the installed apps');
+  assert.equal(f.commands.filter(c => c.includes("policy-settings.sh' 'read' 'custom'")).length, readsBefore + 1);
+  assert.equal(f.commands.filter(c => c.includes("'save-apps'")).length, 1, 'the re-read never saves again');
+  assert.equal(f.saves.length, savesBefore + 1);
+  assert.ok(!f.confirmations.some(t => t.includes('放弃')), 'a clean re-read asks nothing');
+  assert.equal(e.count.textContent, '已选 89 / 446');
+  assert.ok(e['apps-save'].disabled);
+  // Selection-only view, walked one virtual window at a time: the union
+  // of every painted row is exactly the saved 89 (the first screen alone
+  // only ever showed 10 of the 16 restrictions), every taken-over row
+  // keeps its managed LAN switch, the lit ones are exactly the original
+  // 16 with the two fresh additions left unrestricted, and FakeIP still
+  // marks exactly the proxied override.
+  e.filter.value = 'selected'; await e.filter.fire('change');
+  assert.equal(e.apps.style.height, 89 * 58 + 'px');
+  const seen = new Map();  // pkg -> {lan, checked, on, fakeip}
+  const walk = () => {
+    for (const r of e.apps.children) {
+      const lan = r.querySelector('.app-lan');
+      seen.set(r.querySelector('.app-pkg').textContent, {
+        lan: !!lan,
+        checked: !!lan?.querySelector('input')?.checked,
+        on: !!lan && lan.classList.contains('on'),
+        fakeip: r.querySelector('.app-fakeip')?.textContent || '',
+      });
+    }
+  };
+  const maxTop = 89 * 58 - 348;
+  for (let top = 0; ; top += 290) {
+    e['app-scroll'].scrollTop = Math.min(top, maxTop);
+    await e['app-scroll'].fire('scroll'); f.paint(); walk();
+    if (Math.min(top, maxTop) >= maxTop) break;
+  }
+  assert.equal(seen.size, 89, 'every saved package shows up exactly once: ' + seen.size);
+  const expected = Array.from({length: CHOSEN}, (_, i) => pkg(i)).concat([pkg(295), pkg(296)]).sort();
+  assert.deepEqual([...seen.keys()].sort(), expected, 'the walked rows are exactly the saved 89');
+  for (const [name, info] of seen) {
+    assert.ok(info.lan, `${name} keeps its managed LAN switch`);
+    assert.equal(info.checked, info.on, `${name}: checked matches the lit state`);
+  }
+  assert.deepEqual([...seen].filter(([, i]) => i.on).map(([n]) => n).sort(), [...lanPacks].sort(),
+    'exactly the original 16 packages stay restricted');
+  assert.ok(!seen.get(pkg(295)).on && !seen.get(pkg(296)).on, 'the two fresh additions stay unrestricted');
+  assert.deepEqual([...seen].filter(([, i]) => i.fakeip).map(([n]) => n), [pkg(0)],
+    'FakeIP still marks exactly the proxied override');
+  assert.equal(seen.get(pkg(0)).fakeip, 'FakeIP');
+});
+
+test('the module version probe is three-state, read-only and needs the build meta', async () => {
+  const status = f => f.window.document.documentElement.dataset.studioVersionStatus;
+  const meta = {version: '0.11.18', code: '1121'};
+  const run = async (versionProp) => {
+    const f = fixture({versionMeta: meta, versionProp});
+    await loaded(f);
+    return f;
+  };
+  // matching meta and module.prop -> match
+  assert.equal(status(await run('version=0.11.18\nversionCode=1121\n')), 'match');
+  // differing numbers -> mismatch
+  assert.equal(status(await run('version=0.11.19\nversionCode=1122\n')), 'mismatch');
+  // missing a line, duplicated lines, malformed values, bridge failure -> unknown
+  assert.equal(status(await run('versionCode=1121\n')), 'unknown', 'missing version line');
+  assert.equal(status(await run('version=0.11.18\nversionCode=1121\nversionCode=1121\n')), 'unknown', 'duplicated line');
+  assert.equal(status(await run('version=0.11\nversionCode=1121\n')), 'unknown', 'not a three-segment version');
+  assert.equal(status(await run('version=0.11.18\nversionCode=1121a\n')), 'unknown', 'code is not a positive integer');
+  assert.equal(status(await run('fail')), 'unknown', 'bridge failure');
+  // only the three-state status reaches the DOM, and nothing was written
+  const f = await run('version=0.11.18\nversionCode=1121\n');
+  assert.deepEqual(Object.keys(f.window.document.documentElement.dataset), ['studioVersionStatus']);
+  assert.equal(f.calls.versionReads, 1, 'exactly one probe at startup');
+  assert.equal(f.saves.length, 0, 'the probe never writes');
+  assert.ok(f.elements.reload.disabled === false, 'the probe does not block loading');
+  // no build meta -> the probe never runs at all
+  const plain = fixture(); await loaded(plain);
+  assert.equal(status(plain), undefined, 'no dataset output without the meta');
+  assert.ok(plain.commands.every(c => !c.includes('module.prop')), 'no probe command without the meta');
+});
+
+test('the module version probe re-reads on foreground without overlapping', async () => {
+  const meta = {version: '0.11.18', code: '1121'};
+  const f = fixture({versionMeta: meta, versionProp: 'version=0.11.18\nversionCode=1121\n', versionDelay: 12});
+  const document = f.window.document;
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+  await loaded(f);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(f.calls.versionReads, 1, 'startup probe settled');
+  assert.equal(document.documentElement.dataset.studioVersionStatus, 'match');
+  // two foreground transitions while the first re-read is still in flight:
+  // the pending guard must collapse them into a single command
+  f.calls.versionProp = 'version=0.11.19\nversionCode=1121\n';
+  document.dispatchEvent(new f.window.Event('visibilitychange'));
+  document.dispatchEvent(new f.window.Event('visibilitychange'));
+  assert.equal(f.calls.versionReads, 2, 'one re-read despite two events');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  // the settled re-read reports the changed module version
+  assert.equal(document.documentElement.dataset.studioVersionStatus, 'mismatch');
+  // a later foreground transition re-reads again once nothing is pending
+  f.calls.versionProp = 'version=0.11.18\nversionCode=1121\n';
+  document.dispatchEvent(new f.window.Event('visibilitychange'));
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(f.calls.versionReads, 3);
+  assert.equal(document.documentElement.dataset.studioVersionStatus, 'match');
+});
+
+test('duplicated metas and unsafe codes collapse to unknown', async () => {
+  const status = f => f.window.document.documentElement.dataset.studioVersionStatus;
+  const meta = {version: '0.11.18', code: '1121'};
+  // a duplicated head meta must never pick a first match - unknown, and the
+  // probe stops before issuing any command
+  const dup = fixture({
+    versionHead: '<meta name="studio-version" content="0.11.18"><meta name="studio-version" content="0.11.18">' +
+      '<meta name="studio-version-code" content="1121">',
+    versionProp: 'version=0.11.18\nversionCode=1121\n'});
+  await loaded(dup);
+  assert.equal(status(dup), 'unknown', 'duplicated studio-version meta');
+  assert.ok(dup.commands.every(c => !c.includes('module.prop')), 'no probe command for a duplicated meta');
+  const dupCode = fixture({
+    versionHead: '<meta name="studio-version" content="0.11.18">' +
+      '<meta name="studio-version-code" content="1121"><meta name="studio-version-code" content="1121">',
+    versionProp: 'version=0.11.18\nversionCode=1121\n'});
+  await loaded(dupCode);
+  assert.equal(status(dupCode), 'unknown', 'duplicated studio-version-code meta');
+  // meta codes 0 or beyond the safe integer range -> unknown, no probe
+  for (const code of ['0', '9007199254740993', '99999999999999999999']) {
+    const f = fixture({versionMeta: {version: '0.11.18', code}, versionProp: 'version=0.11.18\nversionCode=1121\n'});
+    await loaded(f);
+    assert.equal(status(f), 'unknown', `meta code ${code}`);
+    assert.ok(f.commands.every(c => !c.includes('module.prop')), 'no probe command for an unsafe meta code');
+  }
+  // module codes 0 or beyond the safe integer range -> unknown, not mismatch
+  for (const code of ['0', '9007199254740993']) {
+    const f = fixture({versionMeta: meta, versionProp: `version=0.11.18\nversionCode=${code}\n`});
+    await loaded(f);
+    assert.equal(status(f), 'unknown', `module code ${code}`);
+  }
+});
+
+test('the version banner shows only on a confirmed mismatch and never acts on its own', async () => {
+  const meta = {version: '0.11.18', code: '1121'};
+  const stub = f => {
+    const loc = f.window.location, replaces = [];
+    let href = 'http://studio.local/index.html?x=1#top';
+    Object.defineProperty(loc, 'href', { configurable: true, get: () => href });
+    loc.replace = url => { replaces.push(url); href = url; };
+    return { replaces, href: () => href };
+  };
+  // match and unknown keep the banner hidden
+  for (const [versionProp, why] of [['version=0.11.18\nversionCode=1121\n', 'match'], ['fail', 'unknown']]) {
+    const f = fixture({versionMeta: meta, versionProp}); stub(f);
+    await loaded(f);
+    assert.ok(f.elements['version-alert'].hidden, `${why} keeps the banner hidden`);
+  }
+  // a confirmed mismatch shows the banner on every page, with no auto reload
+  const f = fixture({versionMeta: meta, versionProp: 'version=0.11.19\nversionCode=1121\n'});
+  const nav = stub(f);
+  await loaded(f);
+  const alert = f.elements['version-alert'];
+  assert.ok(!alert.hidden, 'a mismatch shows the banner');
+  assert.match(alert.textContent, /WebUI 与模块版本不一致，请勿保存/);
+  assert.match(alert.textContent, /若重载后仍不一致，请退出管理器再打开/);
+  assert.equal(f.elements['version-reload'].type, 'button');
+  assert.equal(nav.replaces.length, 0, 'nothing reloads on its own');
+  for (const tab of ['groups-tab', 'rules-tab', 'apps-tab', 'subscriptions-tab', 'logs-tab']) {
+    f.elements[tab].click();
+    assert.ok(!alert.hidden, `the banner stays visible on ${tab}`);
+  }
+  assert.ok(nav.replaces.every(url => url.startsWith('http://studio.local/')), 'no external navigation');
+});
+
+test('a risky state blocks the manual reload and keeps drafts intact', async () => {
+  const f = fixture({versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'version=0.11.19\nversionCode=1121\n'});
+  const loc = f.window.location, replaces = [];
+  let href = 'http://studio.local/index.html?x=1#top';
+  Object.defineProperty(loc, 'href', { configurable: true, get: () => href });
+  loc.replace = url => { replaces.push(url); href = url; };
+  await loaded(f);
+  const e = f.elements;
+  // an app draft blocks navigation without touching the draft
+  e['apps-tab'].click();
+  const checkbox = e.apps.children[0].children[0];
+  const initial = checkbox.checked;
+  checkbox.checked = !initial; await checkbox.fire('change');
+  await e['version-reload'].fire('click');
+  assert.ok(!e['version-warn'].hidden, 'a draft blocks the reload');
+  assert.match(e['version-warn'].textContent, /另行记录草稿/);
+  assert.doesNotMatch(e['version-warn'].textContent, /先保存|保存草稿|保存白名单/, 'never suggests saving');
+  assert.equal(replaces.length, 0);
+  assert.equal(checkbox.checked, !initial, 'the draft survives the blocked click');
+  // an open editor dialog blocks too, with the same record-first wording
+  e.editor.open = true;
+  await e['version-reload'].fire('click');
+  assert.ok(!e['version-warn'].hidden, 'an open dialog blocks the reload');
+  assert.match(e['version-warn'].textContent, /另行记录草稿|完成操作/);
+  assert.equal(replaces.length, 0, 'still no navigation');
+  e.editor.open = false;
+});
+
+test('a pending probe blocks the click and a repeated reload never loops', async () => {
+  const f = fixture({versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'version=0.11.19\nversionCode=1121\n', versionDelay: 12});
+  const loc = f.window.location, replaces = [];
+  let href = 'http://studio.local/index.html?x=1#top';
+  Object.defineProperty(loc, 'href', { configurable: true, get: () => href });
+  loc.replace = url => { replaces.push(url); href = url; };
+  await loaded(f);
+  const e = f.elements;
+  // the first read settles: mismatch confirmed, banner up
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.ok(!e['version-alert'].hidden);
+  // a re-read in flight blocks the click
+  f.window.document.dispatchEvent(new f.window.Event('visibilitychange'));
+  await e['version-reload'].fire('click');
+  assert.match(e['version-warn'].textContent, /正在核对版本/);
+  assert.equal(replaces.length, 0);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  // safe now: exactly one reload, keeping the query and the hash
+  await e['version-reload'].fire('click');
+  assert.equal(replaces.length, 1);
+  assert.equal(replaces[0], 'http://studio.local/index.html?x=1&studioReload=1121#top');
+  // a second click with the marker already current never reloads again
+  await e['version-reload'].fire('click');
+  assert.equal(replaces.length, 1, 'the marker stops the reload loop');
+  assert.match(e['version-warn'].textContent, /退出管理器/);
+  // a failing replace must not break the banner - it recovers on the next click
+  loc.replace = () => { loc.replace = url => { replaces.push(url); href = url; }; throw new Error('navigation blocked'); };
+  href = 'http://studio.local/index.html?x=1#top';
+  await e['version-reload'].fire('click');
+  assert.match(e['version-warn'].textContent, /重载失败/);
+  assert.ok(!e['version-alert'].hidden, 'the banner survives a failed navigation');
+  await e['version-reload'].fire('click');
+  assert.equal(replaces.length, 2, 'the next click recovers');
+  assert.ok(replaces.every(url => url.startsWith('http://studio.local/')), 'no external navigation');
+});
+
+test('a confirmed mismatch freezes every configuration write, reads and checks keep working', async () => {
+  const f = fixture({versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'version=0.11.19\nversionCode=1121\n'});
+  await loaded(f); const e = f.elements;
+  assert.equal(f.window.document.documentElement.dataset.studioVersionStatus, 'mismatch');
+  const WRITES = /'(save|save-apps|toggle|set-shared|set-mirror|restore|add|delete|edit|bind|begin|chunk|update|fragment|install-full|toggle-full|restore-builtin)'/;
+  const writes = () => f.commands.filter(c => WRITES.test(c));
+  const blocked = /版本不一致.*已阻止.*另行记录/;
+  // rules save (whitelist rpc save)
+  e['rules-tab'].click(); e['add-rule'].click();
+  e['rule-type'].value = 'package_name'; await e['rule-type'].fire('change');
+  e['rule-app-list'].querySelector('input').click();
+  e['target-choice'].value = 'b:direct'; e.accept.click();
+  await e['rules-save'].fire('click');
+  assert.match(e.message.textContent, blocked);
+  // apps save (whitelist rpc)
+  e['apps-tab'].click();
+  const checkbox = e.apps.children[0].children[0]; const initial = checkbox.checked;
+  checkbox.checked = !initial; await checkbox.fire('change');
+  await e['apps-save'].fire('click');
+  assert.match(e.message.textContent, blocked);
+  assert.equal(checkbox.checked, !initial, 'the app draft survives');
+  // shared networking toggle (whitelist rpc set-shared)
+  await e['overview-tab'].fire('click');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const shared = e['shared-enabled']; shared.checked = true; await shared.fire('change');
+  assert.match(e.message.textContent, blocked);
+  // home routes save (home.exec save - after the allowed check)
+  e['home-enabled'].checked = !e['home-enabled'].checked; await e['home-enabled'].fire('change');
+  e['rules-tab'].click(); await loaded(f);
+  await e['home-save'].fire('click');
+  assert.match(e['home-message'].textContent, blocked);
+  assert.ok(f.commands.some(c => c.includes("home-settings.sh' 'check'")), 'validation still runs');
+  // subscription add (subscriptions rpc/request)
+  f.calls.mode = 'primary'; await e['subscriptions-tab'].fire('click');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  e['sub-remote'].click(); e['sub-name'].value = '备用节点'; e['sub-url'].value = 'https://test.invalid/private';
+  await e['sub-add'].fire('click');
+  assert.match(e['sub-message'].textContent, blocked);
+  // provider update - the timeout direct-exec path
+  f.calls.mode = 'web'; f.calls.items = [{tag: '机场A', file: 'a.json', update_interval: '24h', enabled: true, loaded: true}];
+  await e['sub-refresh'].fire('click');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await e['sub-items'].querySelector('.sub-row button').fire('click');
+  assert.match(e['sub-message'].textContent, blocked);
+  assert.doesNotMatch(e['sub-message'].textContent, /日志/, 'the guard block adds no log-page hint');
+  // policy restore via history (whitelist rpc restore)
+  await e['overview-tab'].fire('click'); await e.history.fire('click');
+  e.backups.querySelector('button').click(); await loaded(f);
+  assert.match(e.message.textContent, blocked);
+  // not one configuration write was issued; reads, checks and service keep running
+  assert.equal(writes().length, 0, 'no configuration write was ever issued');
+  assert.ok(f.commands.some(c => c.includes("'catalog'")), 'reads still work');
+  assert.ok(f.commands.some(c => c.includes("'state'")), 'service state still works');
+  assert.equal(f.saves.length, 0);
+});
+
+test('a matching version never blocks the same write channels', async () => {
+  const f = fixture({versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'version=0.11.18\nversionCode=1121\n'});
+  await loaded(f); const e = f.elements;
+  assert.equal(f.window.document.documentElement.dataset.studioVersionStatus, 'match');
+  await e['overview-tab'].fire('click');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const shared = e['shared-enabled']; shared.checked = true; await shared.fire('change');
+  assert.equal(f.calls.shared, true, 'the shared toggle still saves');
+  assert.ok(f.commands.some(c => c.includes("shared-settings.sh' 'save'")), 'the write command went out');
+  assert.ok(!e.message.textContent.includes('版本不一致'));
+});
+
+test('a forged version-mismatch stderr prefix never leaks through the update lane', async () => {
+  const f = fixture({versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'version=0.11.18\nversionCode=1121\n', updateMode: 'forge'});
+  await loaded(f); const e = f.elements;
+  assert.equal(f.window.document.documentElement.dataset.studioVersionStatus, 'match');
+  f.calls.items = [{tag: '机场C', file: 'c.json', update_interval: '24h', enabled: true, loaded: true}];
+  await e['subscriptions-tab'].fire('click');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await e['sub-items'].querySelector('.sub-row button').fire('click');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  // The strict enumeration collapses the forged text: only the generic
+  // failure plus the log-page hint show, never the forged prefix itself.
+  assert.match(e['sub-message'].textContent, /更新失败，请重读配置。/);
+  assert.match(e['sub-message'].textContent, /日志/);
+  assert.doesNotMatch(e['sub-message'].textContent, /另行记录|退出管理器|伪造/, 'no forged prefix leaks');
+});
+
+test('runtime diagnostics header shows the version trio and reads the hot-install record once per open', async () => {
+  const f = fixture({diag: true, hotInstall: 'ready: no reboot required; core not started\n',
+    versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'version=0.11.18\nversionCode=1121\n'});
+  await loaded(f); const e = f.elements;
+  assert.equal(e['diag-version'].textContent, 'WebUI 0.11.18（1121）· 模块 0.11.18（1121）· 一致');
+  assert.equal(e['diag-install'].textContent, '上次安装记录：未确认。');
+  assert.equal(f.calls.hotInstalls, undefined, 'a closed panel reads nothing');
+  // Expanding the panel reads the record exactly once.
+  e['studio-diag'].open = true; await e['studio-diag'].fire('toggle');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(e['diag-install'].textContent, '上次热安装完成：无需重启，安装时未启动核心。');
+  assert.equal(f.calls.hotInstalls, 1);
+  // Manual refresh: exactly one more read, never a poll.
+  await e['diag-refresh'].fire('click');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(f.calls.hotInstalls, 2);
+  assert.equal(e['diag-install'].textContent, '上次热安装完成：无需重启，安装时未启动核心。');
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(f.calls.hotInstalls, 2, 'no polling');
+  // Collapse keeps the record; re-expanding is the only other read.
+  e['studio-diag'].open = false; await e['studio-diag'].fire('toggle');
+  assert.equal(e['diag-install'].textContent, '上次热安装完成：无需重启，安装时未启动核心。');
+  e['studio-diag'].open = true; await e['studio-diag'].fire('toggle');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(f.calls.hotInstalls, 3);
+  // A page without the injected panel (the dev source) never reads the file.
+  const plain = fixture({versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'version=0.11.18\nversionCode=1121\n'});
+  await loaded(plain);
+  assert.ok(!plain.commands.some(c => c.includes('hot-install.status')), 'no panel, no read');
+});
+
+test('the diagnostics header renders mismatch and unknown states and maps only the three fixed texts', async () => {
+  const f = fixture({diag: true, hotInstall: 'bogus: unexpected raw text\n',
+    versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'version=0.11.19\nversionCode=1122\n'});
+  await loaded(f); const e = f.elements;
+  assert.equal(f.window.document.documentElement.dataset.studioVersionStatus, 'mismatch');
+  assert.equal(e['diag-version'].textContent, 'WebUI 0.11.18（1121）· 模块 0.11.19（1122）· 不一致');
+  // Unexpected status content collapses to 未确认 without exposing the raw text.
+  e['studio-diag'].open = true; await e['studio-diag'].fire('toggle');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(e['diag-install'].textContent, '上次安装记录：未确认。');
+  assert.ok(!e['diag-install'].textContent.includes('bogus'), 'no raw text leaks');
+  // A failing read keeps the unconfirmed record and leaks no error output.
+  const g = fixture({diag: true, hotInstall: 'fail',
+    versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'version=0.11.18\nversionCode=1121\n'});
+  await loaded(g); const e2 = g.elements;
+  e2['studio-diag'].open = true; await e2['studio-diag'].fire('toggle');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(e2['diag-install'].textContent, '上次安装记录：未确认。');
+  // A failing module probe keeps the WebUI version, the module stays unconfirmed.
+  const h = fixture({diag: true, hotInstall: 'failed: previous version restored\n',
+    versionMeta: {version: '0.11.18', code: '1121'}, versionProp: 'fail'});
+  await loaded(h); const e3 = h.elements;
+  assert.equal(e3['diag-version'].textContent, 'WebUI 0.11.18（1121）· 模块未确认');
+  e3['studio-diag'].open = true; await e3['studio-diag'].fire('toggle');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(e3['diag-install'].textContent, '上次热安装失败：已回退到先前版本。');
+  // Without version metas the line stays fully unconfirmed; pending maps.
+  const k = fixture({diag: true, hotInstall: 'pending: awaiting module activation\n'});
+  await loaded(k); const e4 = k.elements;
+  assert.equal(e4['diag-version'].textContent, '版本未确认');
+  e4['studio-diag'].open = true; await e4['studio-diag'].fire('toggle');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(e4['diag-install'].textContent, '上次热安装记录：等待激活。');
 });

@@ -227,15 +227,20 @@ fi''')
         text = text.replace('POLICY STUDIO &nbsp; · &nbsp; ', f'POLICY STUDIO {CODENAME} &nbsp; · &nbsp; ')
         text, count = re.subn(r'(<footer>[^<]*POLICY STUDIO[^<]*?· &nbsp; )[^<]+(?=</footer>)', rf'\g<1>v{VERSION}', text)
         if count != 1: raise ValueError('unexpected Studio footer')
-        # Custom groups now sit below the built-in list in the source page,
-        # so the build only injects the built-in help - no preview relocation.
-        text = text.replace('内置出站 · 只读','内置策略组').replace('<div id="builtins"></div>', '<details class="groups-help"><summary>内置筛选说明</summary><p>内置筛选独立于自定义策略开关。恢复默认沿用模板及原有来源绑定。保存分组并重启核心后生效。</p></details><div id="builtins"></div>')
+        # Custom groups now sit below the built-in list in the source page;
+        # the build only rewrites the built-in list title - the builtins
+        # guidance itself lives in the groups help root.
+        text = text.replace('内置出站 · 只读','内置策略组')
         # Runtime node picker chrome: the refresh button and status line sit
-        # at the top of the groups panel; the collapsed runtime diagnostics
-        # follow right after the bar; the long notices fold into help.
-        anchor = '      <p class="notice">启动时优先沿用有效选择，否则选取首个匹配节点。无匹配时核心按 Compatible 兼容直连，流量不经代理，可能直接访问当前网络同地址设备，请检查来源与筛选条件。</p>'
-        if text.count(anchor) != 1: raise ValueError('unexpected groups panel notice')
-        text = text.replace(anchor, '      <div class="proxy-bar"><button id="proxy-refresh" type="button">刷新运行节点</button><p id="proxy-status" role="status"></p></div>\n' + Path('studio-diag.html').read_text().rstrip() + '\n      <details class="groups-help"><summary>分组与节点说明</summary>\n' + anchor + '\n      </details>')
+        # at the top of the groups panel - located by the panel's own start
+        # tag - and the collapsed runtime diagnostics follow right after
+        # the bar. The panel's short Compatible warning stays in place;
+        # the full risk and startup logic live in help-groups.
+        anchor = '    <section id="groups-panel" class="card" hidden>'
+        warning = '      <p class="notice">无匹配节点时 Compatible 兼容直连，流量不经代理。</p>'
+        if text.count(anchor) != 1: raise ValueError('unexpected groups panel')
+        if text.count(warning) != 1: raise ValueError('unexpected groups panel warning')
+        text = text.replace(anchor, anchor + '\n      <div class="proxy-bar"><button id="proxy-refresh" type="button">刷新运行节点</button><p id="proxy-status" role="status"></p></div>\n' + Path('studio-diag.html').read_text().rstrip())
     if p.parent.name == 'webroot':
         for original, revised in studio_copy.get(p.name, {}).items():
             if original not in text:
@@ -295,6 +300,57 @@ files['payload/board/assets/'+updated] = js.replace(needle,b'if(jC!==e)return;'+
 for name in ['payload/board/index.html','payload/board/sw.js']:
     files[name] = files[name].replace(asset.encode(),updated.encode()).replace(b'919f9c188aed59456f77ea70b2a9086f',b'studio101')
 files['payload/board/sw.js'] += b"\nself.addEventListener('activate',e=>e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(cs=>Promise.all(cs.filter(c=>c.url.startsWith(self.registration.scope)).map(c=>c.navigate(c.url).catch(()=>{}))))));"
+# Inject the release version into the archive WebUI head and verify its local
+# references: exactly one stylesheet plus five deferred scripts must resolve
+# to packed files (cache queries like ?v= are stripped first), the dynamic
+# app-placeholder.svg fallback stays packed and referenced, the meta tags
+# must not pre-exist (a double injection fails), and the values must match
+# the module.prop this same build renders.
+if not (isinstance(VERSION, str) and re.fullmatch(r'\d+\.\d+\.\d+', VERSION)):
+    raise ValueError(f'bad release version: {VERSION!r}')
+if not (isinstance(VERSION_CODE, int) and not isinstance(VERSION_CODE, bool) and VERSION_CODE > 0):
+    raise ValueError(f'bad release versionCode: {VERSION_CODE!r}')
+index = files['webroot/index.html'].decode()
+for meta in ('studio-version', 'studio-version-code'):
+    if f'name="{meta}"' in index: raise ValueError(f'duplicate meta injection: {meta}')
+anchors = list(re.finditer(r'  <link rel="stylesheet" href="style\.css(?:\?[^"]*)?">', index))
+if len(anchors) != 1: raise ValueError('unexpected index head stylesheet')
+metas = f'  <meta name="studio-version" content="{VERSION}">\n' \
+        f'  <meta name="studio-version-code" content="{VERSION_CODE}">\n'
+index = index[:anchors[0].start()] + metas + index[anchors[0].start():]
+styles = [r.split('?')[0] for r in re.findall(r'<link rel="stylesheet" href="([^"]+)"', index)]
+scripts = [r.split('?')[0] for r in re.findall(r'<script defer src="([^"]+)"></script>', index)]
+if styles != ['style.css']: raise ValueError(f'unexpected head stylesheets: {styles}')
+if scripts != ['whitelist-core.js', 'home.js', 'studio.js', 'subscriptions.js', 'whitelist.js']:
+    raise ValueError(f'unexpected head scripts: {scripts}')
+for ref in styles + scripts:
+    if f'webroot/{ref}' not in files: raise ValueError(f'head reference not packed: {ref}')
+if 'webroot/app-placeholder.svg' not in files: raise ValueError('app-placeholder.svg missing from webroot')
+if b'app-placeholder.svg' not in files['webroot/whitelist.js']: raise ValueError('app-placeholder.svg no longer referenced')
+if f'version={VERSION}\nversionCode={VERSION_CODE}\n' not in files['module.prop'].decode():
+    raise ValueError('module.prop version mismatch')
+files['webroot/index.html'] = index.encode()
+# Cache-busting keys for the local references: each head reference and the
+# dynamic app-placeholder.svg fallback in whitelist.js gets
+# ?v=<VERSION_CODE>-<first 12 hex of the referenced file's own sha256>. The
+# SVG references are rewritten first so the whitelist.js key below covers
+# them; a reference that already carries a query fails the build. File
+# names stay untouched, and remote URLs, ksu:// icons and the third-party
+# panel are never rewritten.
+svg_name = 'app-placeholder.svg'
+wl = files['webroot/whitelist.js'].decode()
+if f'{svg_name}?' in wl: raise ValueError(f'{svg_name} already carries a query')
+if wl.count(svg_name) != 3: raise ValueError(f'unexpected {svg_name} reference count')
+svg_key = f'{VERSION_CODE}-{sha(files["webroot/" + svg_name])[:12]}'
+wl = wl.replace(svg_name, f'{svg_name}?v={svg_key}')
+files['webroot/whitelist.js'] = wl.encode()
+index = files['webroot/index.html'].decode()
+for name in ('style.css', 'whitelist-core.js', 'home.js', 'studio.js', 'subscriptions.js', 'whitelist.js'):
+    if f'{name}?' in index: raise ValueError(f'head reference already carries a query: {name}')
+    if index.count(f'{name}"') != 1: raise ValueError(f'unexpected head reference: {name}')
+    key = f'{VERSION_CODE}-{sha(files["webroot/" + name])[:12]}'
+    index = index.replace(f'{name}"', f'{name}?v={key}"')
+files['webroot/index.html'] = index.encode()
 files['FILES.sha256'] = ''.join(f'{sha(v)}  {k}\n' for k,v in sorted(files.items())).encode()
 tmp = out.with_suffix('.zip.tmp')
 with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED,compresslevel=3) as z:

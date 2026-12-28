@@ -32,9 +32,13 @@
   // runtime type chip (Selector 手动 / URLTest 自动 / ...) beside the name
   // and an independent delay preview inside the title - every group gets
   // one colored dot per node in list order with the current node ringed,
-  // wrapping onto more lines instead of ever collapsing into a
-  // proportional bar. A large group caps at 48 dots plus a remaining
-  // count (the ringed current node always stays on screen), while the
+  // in a single no-wrap row: the shown dot count fits the measured
+  // content width with the remaining-count span's width always reserved
+  // (the ringed current node replaces the last dot over the cap), and a
+  // box with no measurable layout falls back to the fixed 48-dot cap. A
+  // single ResizeObserver repaints just the dots whenever the box itself
+  // resizes - the node list, an open search and the panel requests are
+  // never touched, and replaced cards are dropped from the observer. The
   // accessible tier-count description counts every member, displayed or
   // not - and the expanded node list carries no delay legend at all. The
   // preview only ever reads already-known data: no
@@ -45,6 +49,7 @@
     const context = deps.context, openApi = deps.openApi;
     const BLOCK = 'Policy Studio · 阻断', COMPATIBLE = 'Compatible', PAGE = 20;
     const PREVIEW_DOTS = 48;   // a large group caps at this many dots; the rest is a count
+    const PREVIEW_ITEM = 11;   // one dot (8px) plus its 3px gap - the fixed per-node cost
     const TYPE_LABEL = {Selector: '手动', URLTest: '自动', Fallback: '回退', LoadBalance: '负载均衡'};
     const PROTOCOL_SHORT = {shadowsocks: 'SS', shadowsocksr: 'SSR', hysteria: 'HY', hysteria2: 'HY2', wireguard: 'WG'};
     const $ = id => document.getElementById(id);
@@ -106,6 +111,36 @@
       for (const name of members) counts[tierOf(name)]++;
       return counts;
     }
+    let resizeObserver = null;               // one observer serves every preview
+    const previewWidths = new WeakMap();     // the box width each preview was last painted at
+    const observedPreviews = new Set();
+    function watchPreview(preview) {
+      if (!preview || typeof ResizeObserver !== 'function' || observedPreviews.has(preview)) return;
+      if (!resizeObserver)
+        resizeObserver = new ResizeObserver(entries => {
+          // A resize repaints just the dots: the node list, an open search
+          // and the panel requests are never touched, and a width equal to
+          // the one already painted (the probe spans never change the box)
+          // is ignored, so the observer can never loop.
+          for (const entry of entries) {
+            const box = entry.target;
+            if (!observedPreviews.has(box) || !box.isConnected) continue;
+            const card = box.closest('article.studio-group');
+            const data = card ? entryOf(card.dataset.tag) : null;
+            const members = data ? membersOf(data) : null;
+            if (!members || !members.length || card.dataset.enabled === 'false') continue;  // only with data
+            const width = box.clientWidth;  // the same metric renderPreview paints at
+            if (width <= 0 || width === previewWidths.get(box)) continue;  // only a real change
+            renderPreview(box, data, members);
+          }
+        });
+      for (const stale of observedPreviews) if (!stale.isConnected) {  // replaced cards never leak the observer
+        resizeObserver.unobserve(stale);
+        observedPreviews.delete(stale);
+      }
+      observedPreviews.add(preview);
+      resizeObserver.observe(preview);
+    }
     function renderPreview(preview, entry, members) {
       // The in-title delay preview, zashboard's ProxyPreview in plain DOM.
       // It is a pure function of the cached dictionary - cleared (not
@@ -119,8 +154,26 @@
       const label = `延迟分布：快 ${counts.fast}、中 ${counts.mid}、慢 ${counts.slow}、高 ${counts.high}、未测 ${counts.none}、失败 ${counts.fail}`;
       preview.title = label;                              // the accessible tier-count description
       preview.setAttribute('aria-label', label);
-      const shown = members.slice(0, PREVIEW_DOTS);
-      if (members.length > shown.length && now && members.includes(now) && !shown.includes(now))
+      // The counter probe shows the widest text it can ever carry (the
+      // full member count) and keeps the box non-empty - :empty would hide
+      // the preview and a hidden box measures zero - so the reserved
+      // counter width and the available box width are read while it is
+      // still in place, then the probe leaves again.
+      const probe = el('span', '+' + members.length, 'studio-group-rest');
+      preview.append(probe);
+      const restWidth = Math.ceil(probe.getBoundingClientRect().width);
+      const width = preview.clientWidth;
+      previewWidths.set(preview, width);   // what a later resize is compared against
+      probe.remove();
+      // A zero width means no measurable layout (detached card, hidden
+      // page, a DOM without layout): the fixed cap keeps the row stable.
+      let shown;
+      if (width > 0) {
+        const content = width - 6;                        // the 3px side padding each
+        if (members.length <= PREVIEW_DOTS && content >= members.length * PREVIEW_ITEM - 3) shown = members.slice();
+        else shown = members.slice(0, Math.max(0, Math.min(Math.floor((content - restWidth) / PREVIEW_ITEM), PREVIEW_DOTS)));
+      } else shown = members.slice(0, PREVIEW_DOTS);
+      if (shown.length && members.length > shown.length && now && members.includes(now) && !shown.includes(now))
         shown[shown.length - 1] = now;                    // over the cap the ringed current node never falls off screen
       for (const name of shown) {
         const delay = failed.has(name) ? '延迟测试失败'
@@ -147,6 +200,19 @@
     }
     const cards = () => [...document.querySelectorAll('#groups article.studio-group, #builtins article.studio-group')];
     const cardOf = tag => cards().find(card => card.dataset.tag === tag) || null;
+    const testingButtons = new WeakSet();  // the buttons whose batch run is in flight
+    // The single authority on the header 组测速 button's disabled state:
+    // the latest valid members, the card's enabled flag and an in-flight
+    // run all count - a repaint mid-run or a dictionary dropped by
+    // invalidate() can never blindly re-enable it.
+    function syncTestButton(card) {
+      const testButton = card && card.querySelector('.studio-group-test');
+      if (!testButton) return;
+      const entry = entryOf(card.dataset.tag);
+      const members = entry ? membersOf(entry) : null;
+      testButton.disabled = testingButtons.has(testButton)
+        || card.dataset.enabled === 'false' || !members || !members.length;
+    }
     function populate() { for (const card of cards()) renderCard(card); }
     function renderCard(card) {
       const tag = card.dataset.tag, view = viewOf(tag);
@@ -159,7 +225,10 @@
         else typeChip.hidden = true;
       }
       const preview = card.querySelector('.studio-group-preview');
-      if (preview) renderPreview(preview, entry, card.dataset.enabled !== 'false' && members && members.length ? members : null);
+      if (preview) {
+        renderPreview(preview, entry, card.dataset.enabled !== 'false' && members && members.length ? members : null);
+        watchPreview(preview);
+      }
       const summary = card.querySelector('.studio-group-summary');
       if (summary) {
         // The summary line is split into real elements: the count, the
@@ -192,6 +261,10 @@
       }
       const title = card.querySelector('.studio-group-title');
       if (title) title.setAttribute('aria-expanded', String(isOpen(tag)));
+      // The header test button lives on collapsed cards too, so its state
+      // is settled before the collapsed early-return - through the single
+      // sync that also covers an in-flight run.
+      syncTestButton(card);
       const holder = card.querySelector('.studio-group-nodes');
       if (!holder) return;
       if (!isOpen(tag)) { holder.hidden = true; holder.replaceChildren(); return; }
@@ -213,7 +286,6 @@
       const search = el('input', null, 'studio-node-search');
       search.type = 'search'; search.placeholder = '搜索节点'; search.value = view.query;
       const sort = el('button', view.sort ? '默认顺序' : '延迟优先', 'studio-node-sort'); sort.type = 'button';
-      const testAll = el('button', '本组延迟测试', 'studio-group-test'); testAll.type = 'button';
       const list = el('div', null, 'studio-node-list');
       const more = el('div', null, 'studio-node-more');
       const rank = name => failed.has(name) ? 2 : Number.isFinite(delayOf(name)) ? 0 : 1;  // failed sorts last
@@ -238,10 +310,8 @@
       sort.addEventListener('click', () => {
         view.sort = !view.sort; sort.textContent = view.sort ? '默认顺序' : '延迟优先'; view.limit = PAGE; drawRows();
       });
-      testAll.addEventListener('click', () => testGroup(card, tag, testAll, members));
       tools.append(count, search);
       if (members.length > 1) tools.append(sort);
-      tools.append(testAll);
       drawRows();
       holder.append(tools, list, more);  // no delay legend: the dot titles and the preview label carry the tiers
     }
@@ -348,7 +418,8 @@
       if (busy) return;
       busy = true;
       const mine = gen, label = button.textContent;
-      button.disabled = true; button.textContent = '测试中…';
+      testingButtons.add(button);   // repaints keep the button down for the whole run
+      button.disabled = true; button.textContent = '测速中';
       try {
         const proxies = await api();
         if (!operable(mine) || !card.isConnected) { status('状态已变化，本组延迟测试已取消。'); return; }
@@ -368,7 +439,8 @@
         status('本组延迟测试失败或超时，请稍后重试。');
       } finally {
         busy = false;
-        button.disabled = false;
+        testingButtons.delete(button);
+        syncTestButton(card);   // the latest dictionary decides, never a blind re-enable
         button.textContent = label;
         flushPending();
       }
@@ -427,6 +499,30 @@
       const preview = el('div', null, 'studio-group-preview');
       preview.setAttribute('role', 'img');  // the tier counts ride in its aria-label
       title.append(typeChip, preview);
+      // The header's right side becomes a button stack, built once with the
+      // card: the group delay test rides above the untouched edit/detail
+      // toggle (its own listener and behavior stay exactly as they were).
+      // renderCard only flips the test button's disabled state; the click
+      // re-reads the dictionary so it always tests the latest members -
+      // busy/operable are gated here and re-checked in flight by testGroup.
+      const toggle = card.querySelector('.studio-group-toggle');
+      if (toggle) {
+        const buttons = el('div', null, 'studio-group-buttons');
+        const test = el('button', '组测速', 'studio-group-test');
+        test.type = 'button';
+        test.disabled = true;   // nothing to test until a confirmed read renders it operable
+        test.addEventListener('click', () => {
+          if (busy) return;
+          const ctx = state();
+          if (!ctx.visible || ctx.blocked || ctx.dirty) return;
+          const entry = entryOf(card.dataset.tag);   // the latest dictionary at click time
+          const members = entry ? membersOf(entry) : null;
+          if (card.dataset.enabled === 'false' || !members || !members.length) return;
+          testGroup(card, card.dataset.tag, test, members);
+        });
+        toggle.replaceWith(buttons);
+        buttons.append(test, toggle);
+      }
       title.addEventListener('click', () => {
         if (busy) return;
         const tag = card.dataset.tag;

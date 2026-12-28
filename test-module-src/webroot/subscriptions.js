@@ -22,11 +22,17 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
     $('message').textContent = text;
     $('message').className = error ? 'notice error' : 'notice';
   }
+  // Version guard: with a confirmed WebUI/module mismatch only the
+  // read-only and cleanup ops may run; every write - including the
+  // timeout direct-exec update path - fails with the banner message.
+  const READ_OPS = ['read','view','complete','cancel','mirror'];
   function rpc(op, ...args) {
+    if (!READ_OPS.includes(op)) window.__studioGuardConfigWrite?.('修改订阅来源');
     const params = [scripts+'subscriptions.sh',op,target,...args];
     return exec('/system/bin/sh '+params.map(quote).join(' '));
   }
   async function request(op, data, timeout) {
+    if (!READ_OPS.includes(op)) window.__studioGuardConfigWrite?.('修改订阅来源');
     const payload = encode(bytes(JSON.stringify({...data,revision:state.revision})));
     const command = '/system/bin/sh '+[scripts+'subscriptions.sh',op,target,payload].map(quote).join(' ');
     // The explicit timeout is only for the provider update: the backend curl
@@ -154,7 +160,12 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
             // so the literal stays in sync.
             const known=/^(更新失败：(控制器拒绝连接，核心可能未在运行。|等待控制器响应超时（\d+s）。|控制器地址无法解析。|无法连接控制器。|控制器鉴权失败。|控制器密钥配置无效。)|核心更新失败（HTTP \d{3}）。|核心没有该订阅（HTTP 404），请核对模板并在总览重启核心。|该订阅未加载，请核对模板并在总览重启核心。|控制器未在本机监听。|控制器地址无效，请在总览重启核心。|配置有变，请重新读取订阅。|请先启动 Test 并应用配置。|操作忙，请稍后重试。|管理器命令超时，请刷新确认状态。)$/;
             const message=(error.message||'').replace(/\s+$/,'');
-            note((known.test(message)?message:'更新失败，请重读配置。')+' · 可到「日志」页查看已记录的失败。',true);
+            // Only the frontend guard's own boolean marker surfaces verbatim
+            // (and without the log-page hint - nothing reached the backend).
+            // Backend stderr must pass the strict enumeration or collapse to
+            // the generic text; a forged message prefix never leaks.
+            if (error && error.studioVersionBlocked === true) note(message,true);
+            else note((known.test(message)?message:'更新失败，请重读配置。')+' · 可到「日志」页查看已记录的失败。',true);
           })
           .finally(()=>{
             updatePending=false;

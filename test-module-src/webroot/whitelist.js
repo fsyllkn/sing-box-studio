@@ -57,6 +57,13 @@
     });
   }
   function rpc(op, target, request) {
+    // A confirmed version mismatch freezes every configuration write; reads,
+    // checks and service/panel actions stay untouched. The shared guard is
+    // defined in the version block below and exposed on window for the
+    // independent scripts (home, subscriptions) to reuse.
+    if (['save','toggle','save-apps','set-shared','set-mirror','restore'].includes(op))
+      window.__studioGuardConfigWrite?.({save:'保存配置', toggle:'保存开关', 'save-apps':'保存白名单',
+        'set-shared':'保存共享设置', 'set-mirror':'保存加速设置', restore:'恢复历史配置'}[op]);
     const args = op==='shared' || op==='set-shared'
       ? [scripts+'shared-settings.sh', op==='shared'?'read':'save']
       : [scripts + (['mirror','set-mirror'].includes(op) ? 'subscriptions.sh' : ['status','list'].includes(op) ? 'app-whitelist.sh' : 'policy-settings.sh'), op];
@@ -202,8 +209,8 @@
     $('logs-panel').classList.toggle('core-view',coreView);
     for (const id of ['logs-events','logs-events-heading','logs-events-note']) $(id).hidden=coreView;
     $('logs-heading').textContent=coreView?'内核错误与警告':'错误与警告';
-    $('logs-note').textContent=coreView?'core.log 最近 64 KiB 的脱敏摘要与解释。核心日志关闭或另存时可能缺少信息。'
-      :'各文件最近 64 KiB 的脱敏诊断与解释，可能包含此前启动记录。';
+    $('logs-note').textContent=coreView?'核心日志最近 64 KiB 的脱敏摘要，关闭或另存时可能不全。'
+      :'最近 64 KiB 脱敏诊断，可能包含旧记录。';
     if (!logData) return;
     const {history,errors,kernel,counts,latest,time}=logData;
     paintLog($('logs-events'),history,'暂无启动记录 · 在总览开启或重启服务后，这里按时间列出每次尝试与回退。');
@@ -444,7 +451,11 @@
   // the strategy, so a complete-config profile or the defaults template locks
   // the control with an explanation instead of a silent no-op.
   const strategyInput = $('network-strategy');
-  const networkBase = '仅用户分文件配置且启用自定义策略时叠加，完整配置与兜底不叠加；定制 DNS 或路由模板时构建会被拒绝。保存后需重启核心。';
+  // The hint stays short: every limit and risk rides in help-overview-ip.
+  // The normal state only says the restart note; a non-inherited choice
+  // adds just the custom-template build rejection; a locked target or a
+  // disabled policy states why the strategy cannot take effect.
+  const networkBase = '保存后需重启核心。';
   function syncNetwork() {
     const saved = studio.policy.network?.ip_strategy || '';
     if (strategyInput.value !== saved) strategyInput.value = saved;
@@ -453,7 +464,8 @@
     $('network-save').disabled = busy || strategyInput.disabled || !revision || !studio.dirty('network');
     $('network-hint').textContent = locked ? '完整配置模式下网络策略不叠加，不可编辑。'
       : loadedTarget === 'defaults' ? '默认模板仅供兜底构建，此策略不会生效；请切回「用户配置」设置。'
-      : networkBase + (!studio.policy.enabled ? '当前自定义策略总开关已关闭，此策略不会生效。' : '');
+      : !studio.policy.enabled ? '当前自定义策略总开关已关闭，此策略不会生效。'
+      : (strategyInput.value ? '定制 DNS 或路由模板时构建会被拒绝。' : '') + networkBase;
   }
   strategyInput.addEventListener('change', () => {
     if (strategyInput.disabled) { strategyInput.value = studio.policy.network?.ip_strategy || ''; return; }
@@ -517,8 +529,13 @@
         if ($('filter').value === 'selected') filterApps(false); else updateControls();
       });
       const text = document.createElement('span'); text.className = 'app-text';
-      const title = document.createElement('strong'); title.textContent = app.label;
-      const pkg = document.createElement('small'); pkg.textContent = app.packageName;
+      // Name rows are flex lines: the name itself sits in a shrinkable
+      // span, the badges stay flex:none beside it - never squeezed by a
+      // long name nor clipped by the parents' ellipsis.
+      const title = document.createElement('strong');
+      const name = document.createElement('span'); name.className = 'app-name'; name.textContent = app.label;
+      const pkg = document.createElement('small');
+      const pkgText = document.createElement('span'); pkgText.className = 'app-pkg'; pkgText.textContent = app.packageName;
       const badge = document.createElement('span'); badge.className = 'app-badge';
       badge.textContent = !app.installed ? '未找到' : app.isSystem === true ? '系统' : app.isSystem === false ? '用户' : '';
       // Managed-app markers, mirroring the network layer. The FakeIP marker
@@ -536,7 +553,7 @@
       const forced = nx?.forced && stacks && managed;
       if (forced) {
         const fake = document.createElement('span'); fake.className = 'app-badge app-fakeip';
-        fake.textContent = '自动 FakeIP';
+        fake.textContent = 'FakeIP';
         title.append(fake);
       }
       label.title = app.packageName + (app.users.length ? ' · Android 用户 ' + app.users.join('、') : '') + (!app.installed ? ' · 保留原选择，可手动取消' : '')
@@ -548,11 +565,11 @@
       // unmanaged legacy follow app never shows one.
       let lan = null;
       if (nx?.lanAllowed && stacks && managed) {
-        // A span, never a nested label: one tap on 限制内网 toggles only
-        // this restriction - the row's takeover checkbox stays untouched -
-        // and the wording says plainly that checking it means restricting
-        // LAN access. Works for legacy apps[].lan and the independent
-        // network.lan_packages store alike.
+        // A span, never a nested label: one tap anywhere in the cell
+        // toggles only this restriction - the row's takeover checkbox
+        // stays untouched - and the box's aria-label says plainly that
+        // checking it means restricting LAN access. Works for legacy
+        // apps[].lan and the independent network.lan_packages store alike.
         lan = document.createElement('span'); lan.className = 'app-lan' + (nx?.lan ? ' on' : '');
         const box = document.createElement('input'); box.type = 'checkbox'; box.checked = nx?.lan === true;
         box.setAttribute('aria-label','限制 '+app.label+' 访问局域网');
@@ -565,24 +582,29 @@
         lan.addEventListener('click', event => {
           // Tapping the checkbox itself already toggled it natively and
           // fired one change: never flip it a second time, just keep the
-          // tap from reaching the row's takeover label. Tapping the text
-          // has no native toggle, so it flips the box by hand.
+          // tap from reaching the row's takeover label. Tapping elsewhere
+          // in the cell has no native toggle, so it flips the box by hand.
           if (event.target === box) { event.stopPropagation(); return; }
           event.preventDefault(); event.stopPropagation();
           box.checked = !box.checked;
           box.dispatchEvent(new window.Event('change'));
         });
-        lan.append(box, document.createTextNode('限制内网'));
+        // The cell carries no visible text: the header's 禁内网 column
+        // already names it, the box keeps its own aria-label.
+        lan.append(box);
       }
       const icon = document.createElement('img'); icon.className = 'app-icon'; icon.alt = ''; icon.width = 32; icon.height = 32;
       icon.loading = 'lazy'; icon.decoding = 'async';
       icon.src = app.installed && window.ksu ? 'ksu://icon/' + encodeURIComponent(app.packageName) : 'app-placeholder.svg';
       icon.addEventListener('error', () => { if (!icon.src.endsWith('app-placeholder.svg')) icon.src = 'app-placeholder.svg'; });
       input.setAttribute('aria-label','接管 '+app.label);
-      title.append(badge); text.append(title, pkg);
+      // The status badge (系统/用户/未找到) rides the package line beside
+      // the name text, keeping the title row for the app name and FakeIP
+      // marker. Same two lines, same fixed rowHeight.
+      title.append(name); pkg.append(pkgText, badge); text.append(title, pkg);
       // The icon keeps its DOM slot before the LAN switch: the visual
-      // order comes from flex order (the icon is order:-1), so untouched
-      // row-shape consumers keep working.
+      // order comes from the shared grid (the icon claims column 1), so
+      // untouched row-shape consumers keep working.
       label.append(input, text, icon);
       if (lan) label.append(lan);
       return { label, input };
@@ -845,13 +867,88 @@
     const next=pages[pages.indexOf(page)-Math.sign(dx)];
     if (next) $(next+'-tab').click();
   },{passive:true});
+  let flashNode = null, flashTimer = 0;
+  const flashHelp = target => {
+    if (flashTimer) { clearTimeout(flashTimer); flashTimer = 0; }
+    flashNode?.classList.remove('help-flash');
+    flashNode = target;
+    if (target instanceof HTMLDetailsElement) {
+      for (const child of target.children) if (child.tagName === 'SUMMARY') { flashNode = child; break; }
+    }
+    flashNode.classList.add('help-flash');
+    flashTimer = setTimeout(() => {
+      flashNode.classList.remove('help-flash');
+      flashNode = null; flashTimer = 0;
+    }, 1500);
+  };
+  const revealHelp = (id, root) => {
+    if (typeof id !== 'string' || !/^help-[A-Za-z0-9_-]+$/.test(id) || !root) return null;
+    const target = root.querySelector('#' + id);
+    if (!target) return null;
+    root.open = true;
+    for (let node = target; node && node !== root; node = node.parentElement) {
+      if (node instanceof HTMLDetailsElement) node.open = true;
+    }
+    target.scrollIntoView({block:'start'});
+    flashHelp(target);
+    return target;
+  };
+  // 方案A：帮助就在每页底部展开；仅首次跳转快照，点「返回原位置」原样恢复。
+  let helpJump = null;
+  const helpBack = $('help-back');
+  const mainEl = document.querySelector('main');
+  const helpSpace = on => { if (mainEl) mainEl.style.paddingBottom = on ? '72px' : ''; };
+  const dismissHelp = restore => {
+    if (helpJump) {
+      if (restore) {
+        const details = [helpJump.root, ...helpJump.root.querySelectorAll('details')];
+        if (Array.isArray(helpJump.opened) && helpJump.opened.length === details.length) {
+          details.forEach((d, i) => { d.open = helpJump.opened[i]; });
+        }
+      }
+      helpJump = null;
+    }
+    helpSpace(false);
+    if (helpBack) helpBack.hidden = true;
+  };
+  document.addEventListener('click', event => {
+    const trigger = event.target.closest('button[data-help]');
+    if (!trigger) return;
+    const id = trigger.getAttribute('data-help');
+    const root = $(page + '-help');
+    if (typeof id !== 'string' || !/^help-[A-Za-z0-9_-]+$/.test(id) || !root || root.hidden || !root.querySelector('#' + id)) return;
+    if (!helpJump) {
+      helpJump = {
+        trigger,
+        root,
+        opened: [root, ...root.querySelectorAll('details')].map(d => d.open),
+        y: window.scrollY,
+        top: scroll.scrollTop,
+      };
+    }
+    // The fixed back button can cover the last lines: add scroll room before
+    // scrollIntoView, and every cleanup path (back or page switch) removes it.
+    helpSpace(true);
+    revealHelp(id, root);
+    helpBack.hidden = false;
+  });
+  if (helpBack) helpBack.addEventListener('click', () => {
+    if (!helpJump) return;
+    const {trigger, y, top} = helpJump;
+    dismissHelp(true);
+    window.scrollTo(0, y);
+    scroll.scrollTop = top;
+    trigger?.focus({preventScroll: true});
+  });
   for (const id of pages) {
     $(id+'-tab').addEventListener('click', () => {
       const direction=Math.sign(pages.indexOf(id)-pages.indexOf(page));
-      offsets.set(page,window.scrollY);
+      offsets.set(page, helpJump ? helpJump.y : window.scrollY);
+      dismissHelp(true);
       page = id;
       for (const p of pages) {
         $(p+'-panel').hidden = page !== p;
+        $(p+'-help').hidden = page !== p;
         $(p+'-tab').setAttribute('aria-pressed',String(page === p));
       }
       showMode(standalone);
@@ -859,7 +956,6 @@
       $('target').parentElement.hidden = $('reload').hidden = page === 'logs';
       $('logs-title').hidden = $('logs-refresh').hidden = page !== 'logs';
       if (page === 'logs') showLogs();
-      $('overview-help').hidden = page !== 'overview';
       if (page === 'overview' && !switching) { showStatus(); loadShared(); }
       if (revision || paused(page)) message('');
       if (page==='subscriptions') { subs.open(); if (!switching) showStatus(); }
@@ -879,5 +975,155 @@
     });
   }
   window.addEventListener('beforeunload', event => { if (dirty() || $('editor').open) { event.preventDefault(); event.returnValue = ''; } });
+  // Version sanity between the built page (the head meta the build injects)
+  // and the installed module. Purely observational: one read-only sed via
+  // rootExec, never blocking load, never refreshing, never writing. Only
+  // the three-state status reaches the DOM for tests; the parsed numbers
+  // stay internal for later diagnostics. Any deviation - missing or
+  // duplicated lines, malformed values, bridge failure - collapses to
+  // unknown without exposing any command output.
+  const versionState = { status: 'unknown', meta: null, module: null };
+  let versionReadPending = false;
+  const versionAlert = $('version-alert'), versionWarn = $('version-warn');
+  // Runtime diagnostics header: a compact version line and the last
+  // hot-install record. Both elements only exist in the built page (the
+  // panel is injected at build time), so every access is null-guarded.
+  const diagVersionLine = document.getElementById('diag-version');
+  const diagInstallLine = document.getElementById('diag-install');
+  const renderDiagVersion = () => {
+    if (!diagVersionLine) return;
+    if ((versionState.status === 'match' || versionState.status === 'mismatch')
+        && versionState.meta && versionState.module) {
+      const m = versionState.meta, d = versionState.module;
+      diagVersionLine.textContent = `WebUI ${m.version}（${m.code}）· 模块 ${d.version}（${d.code}）· ${versionState.status === 'match' ? '一致' : '不一致'}`;
+    } else if (versionState.meta) {
+      diagVersionLine.textContent = `WebUI ${versionState.meta.version}（${versionState.meta.code}）· 模块未确认`;
+    } else {
+      diagVersionLine.textContent = '版本未确认';
+    }
+  };
+  // One read-only cat per open/refresh, never polled. Only the three exact
+  // fixed texts the install scripts write are mapped; anything else -
+  // including a failure or unexpected content - stays 未确认 without
+  // exposing command output. The path uses the source id and is rewritten
+  // to the Studio data directory at build time, like every other script
+  // reference.
+  const hotInstallTexts = {
+    'failed: previous version restored': '上次热安装失败：已回退到先前版本。',
+    'ready: no reboot required; core not started': '上次热安装完成：无需重启，安装时未启动核心。',
+    'pending: awaiting module activation': '上次热安装记录：等待激活。',
+  };
+  let hotInstallPending = false;
+  const readHotInstall = async () => {
+    if (!diagInstallLine || hotInstallPending) return;
+    hotInstallPending = true;
+    try {
+      const output = await rootExec('/system/bin/cat '
+        + core.shellQuote('/data/adb/sh_singbox_test/runtime/hot-install.status'), 3000);
+      const text = output.trim();
+      diagInstallLine.textContent = Object.prototype.hasOwnProperty.call(hotInstallTexts, text)
+        ? hotInstallTexts[text] : '上次安装记录：未确认。';
+    } catch (_) { diagInstallLine.textContent = '上次安装记录：未确认。'; }
+    finally { hotInstallPending = false; }
+  };
+  const readModuleVersion = async () => {
+    if (!document.querySelector('meta[name="studio-version"]')) return;
+    if (versionReadPending) return;
+    versionReadPending = true;
+    try {
+      // The head metas come from the build: exactly one of each, validated
+      // and stored before the module read so a failing probe cannot lose
+      // the known frontend version. Codes must be positive safe integers
+      // on both sides - 0 or anything past Number.MAX_SAFE_INTEGER stays
+      // unknown instead of silently comparing rounded numbers.
+      const metaVersionTags = document.querySelectorAll('meta[name="studio-version"]');
+      const metaCodeTags = document.querySelectorAll('meta[name="studio-version-code"]');
+      if (metaVersionTags.length !== 1 || metaCodeTags.length !== 1) throw Error('meta not unique');
+      const metaVersionText = metaVersionTags[0].content;
+      const metaCodeText = metaCodeTags[0].content;
+      const metaCode = Number(metaCodeText);
+      versionState.meta = null;
+      if (!/^\d+\.\d+\.\d+$/.test(metaVersionText) || !/^\d+$/.test(metaCodeText)
+        || !Number.isSafeInteger(metaCode) || metaCode < 1) throw Error('bad meta value');
+      versionState.meta = { version: metaVersionText, code: metaCode };
+      versionState.module = null;
+      const prop = scripts.replace(/scripts\/$/, '') + 'module.prop';
+      const output = await rootExec('/system/bin/sh -c ' + core.shellQuote(
+        "sed -n '/^version=/p;/^versionCode=/p' " + core.shellQuote(prop)), 3000);
+      const versionLines = output.split('\n').filter(l => l.startsWith('version='));
+      const codeLines = output.split('\n').filter(l => l.startsWith('versionCode='));
+      if (versionLines.length !== 1 || codeLines.length !== 1) throw Error('not unique');
+      const version = versionLines[0].slice(8);
+      const codeText = codeLines[0].slice(12);
+      const code = Number(codeText);
+      if (!/^\d+\.\d+\.\d+$/.test(version) || !/^\d+$/.test(codeText)
+        || !Number.isSafeInteger(code) || code < 1) throw Error('bad module value');
+      versionState.module = { version, code };
+      versionState.status = versionState.meta.version === version && versionState.meta.code === code
+        ? 'match' : 'mismatch';
+    } catch (_) { versionState.status = 'unknown'; versionState.module = null; }
+    finally {
+      document.documentElement.dataset.studioVersionStatus = versionState.status;
+      // The banner is the only visible outcome, and only for a confirmed
+      // mismatch - match and unknown stay silent.
+      versionAlert.hidden = versionState.status !== 'mismatch';
+      versionWarn.hidden = true;
+      renderDiagVersion();
+      versionReadPending = false;
+    }
+  };
+  // Strictly manual single reload: the click re-checks every risk - probe
+  // in flight, busy, switching, home busy, drafts, any open dialog - and
+  // blocks with "record your drafts elsewhere / finish first" wording,
+  // never suggesting a save and never leaving the button stuck. A safe
+  // click reloads once via location.replace, tagging studioReload with
+  // the module code while keeping the current query and hash; if that
+  // marker already matches, no second reload - the banner asks to re-enter
+  // the manager instead. No restart, no cache clearing, no auto navigation.
+  const versionWarnText = text => { versionWarn.textContent = text; versionWarn.hidden = false; };
+  // Shared configuration-write guard: a confirmed mismatch - including its
+  // re-check window, since the status holds until the new read lands -
+  // freezes every configuration write across all scripts. Blocked calls
+  // fail with a Chinese message and the draft stays untouched. Reads,
+  // checks and service/panel actions are never affected.
+  window.__studioGuardConfigWrite = label => {
+    if (versionState.status !== 'mismatch') return;
+    // Frontend-generated only: the boolean marker lets callers (e.g. the
+    // subscription update lane) tell this trusted error apart from backend
+    // stderr without pattern-matching message text.
+    const error = Error(`WebUI 与模块版本不一致，已阻止${label || '保存'}：请先在本地另行记录未保存的修改，再退出管理器重新打开。`);
+    error.studioVersionBlocked = true;
+    throw error;
+  };
+  $('version-reload').addEventListener('click', () => {
+    if (versionState.status !== 'mismatch') { versionWarnText('版本状态待核对，请稍候再点重新加载。'); return; }
+    if (versionReadPending) { versionWarnText('正在核对版本：请先另行记录草稿或完成当前操作，稍后再点重新加载。'); return; }
+    if (busy || switching || home.busy || document.querySelector('dialog[open]')) {
+      versionWarnText('有操作正在进行或窗口已打开：请先另行记录草稿或完成操作，再点重新加载。'); return;
+    }
+    if (dirty() || home.dirty) { versionWarnText('存在未保存的草稿：请先另行记录草稿或完成操作，再点重新加载。'); return; }
+    const code = versionState.module && versionState.module.code;
+    if (!Number.isSafeInteger(code) || code < 1) { versionWarnText('模块版本号暂不可用，请稍候再点重新加载。'); return; }
+    try {
+      const target = new URL(window.location.href);
+      if (target.searchParams.get('studioReload') === String(code)) {
+        versionWarnText('已重载过此版本仍不一致：请退出管理器后再重新打开。');
+        return;
+      }
+      target.searchParams.set('studioReload', String(code));
+      window.location.replace(target.href);
+    } catch (_) { versionWarnText('重载失败：请手动刷新页面，或退出管理器后再重新打开。'); }
+  });
+  // The diagnostics panel reads once per open or manual refresh - never
+  // polled, and never when the panel is absent (dev source).
+  const diagPanel = document.getElementById('studio-diag');
+  if (diagPanel) diagPanel.addEventListener('toggle', () => {
+    if (diagPanel.open) { renderDiagVersion(); readHotInstall(); }
+  });
+  const diagRefreshButton = document.getElementById('diag-refresh');
+  if (diagRefreshButton) diagRefreshButton.addEventListener('click', () => { renderDiagVersion(); readHotInstall(); });
+  renderDiagVersion();
+  readModuleVersion();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) readModuleVersion(); });
   load();
 })();

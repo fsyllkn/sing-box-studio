@@ -1,6 +1,8 @@
 <details class="groups-help studio-diag" id="studio-diag">
-        <summary>运行诊断 · 连接 / 规则 / 规则集 / 节点来源 / 核心</summary>
-        <p class="studio-diag-note">展开后读取一次运行数据，不后台轮询；连接为快照，点击刷新更新。折叠、离开本页或核心忙时即清空。断开仅支持单条连接，需点击两次确认。</p>
+        <summary>运行诊断</summary>
+        <p class="studio-diag-note" id="diag-version">版本未确认</p>
+        <p class="studio-diag-note" id="diag-install">上次安装记录：未确认。</p>
+        <div class="group-notice"><p class="studio-diag-note">连接为快照，刷新更新；断开单条连接需二次确认。</p><button type="button" data-help="help-groups-diag" aria-label="运行诊断说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
         <div class="studio-diag-tools">
           <button id="diag-refresh" type="button">刷新诊断</button>
           <input id="diag-search" type="search" placeholder="搜索域名 / IP / 规则 / 链路" />
