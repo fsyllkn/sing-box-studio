@@ -276,6 +276,29 @@ window.ResizeObserver = class {
   check('the read-only built-in title heads the builtins block',
     !!builtinTitle && before(builtinTitle, el('builtins')) && before(builtinTitle, el('add-group')));
 
+  // --- built overview layout: runtime status, live rate, IP policy, AI egress, then sharing ---
+  // (the first and last titles carry the Studio copy pass: 核心服务 / 网络共享代理)
+  const ovsTitles = [...document.querySelectorAll('#overview-panel .ovs')].map(s =>
+    (s.querySelector('h2') || s.querySelector('.master')).textContent.trim());
+  check('the built overview runs runtime status, live rate, IP policy, AI egress, then sharing',
+    ovsTitles.join(',') === '核心服务,运行状态,实时速率,全局 IP 策略,AI 出口联动,热点与 USB 网络共享代理',
+    ovsTitles.join(','));
+  await waitFor(() => el('runtime').children.length === 2 && el('runtime').children[1].className === 'rt-build',
+    'the runtime status renders the status/duration row plus the timing line');
+  const rtRow = el('runtime').children[0];
+  check('runtime line one: status left, last-start duration right on the same flex row',
+    rtRow.className === 'rt-row' && rtRow.children[0].className === 'rt-main'
+      && rtRow.children[0].textContent === '运行中 · 用户配置'
+      && rtRow.children[1].className === 'rt-cost' && rtRow.children[1].textContent === '上次启动耗时 2.8 秒',
+    [...el('runtime').children].map(n => n.className).join(','));
+  check('runtime line three: build and start timings, no repair when the reply carries none',
+    el('runtime').children[1].textContent === '构建与检查 1.5 秒 · 启动 1.0 秒',
+    el('runtime').children[1].textContent);
+  const builtCss = fs.readFileSync(path.join(webroot, 'style.css'), 'utf8');
+  check('the built stylesheet pins the duration to the right edge of the wrapping flex row',
+    /\.rt-row\s*\{[^}]*display:\s*flex/.test(builtCss) && /\.rt-cost\s*\{[^}]*margin-inline-start:\s*auto/.test(builtCss)
+      && /\.rt-row\s*\{[^}]*flex-wrap:\s*wrap/.test(builtCss) && /\.rt-cost\s*\{[^}]*overflow-wrap:\s*anywhere/.test(builtCss));
+
   // --- entering groups auto-reads once; the edit collapse still works ---
   el('groups-tab').click();
   await waitFor(() => summary('🚀主组') === '3 个节点 · 当前 old* 400ms', 'page entry auto-reads the panel once');

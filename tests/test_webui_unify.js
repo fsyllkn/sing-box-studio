@@ -18,6 +18,18 @@ const html = read('test-module-src/webroot/index.html');
 const help = read('studio-help.html');
 const copy = JSON.parse(read('studio-copy.json'));
 
+// Mirrors build-studio.py: the live-rate section injects right before the
+// global IP policy section, the AI egress section right before the shared
+// one - each anchor found exactly once.
+const injectWidgets = text => {
+  const trafficSlot = '      <div class="ovs">\n        <div class="toolbar"><h2>全局 IP 策略</h2>';
+  const sharedSlot = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
+  for (const slot of [trafficSlot, sharedSlot]) assert.equal(text.split(slot).length - 1, 1, `anchor drift: ${JSON.stringify(slot)}`);
+  return text
+    .replace(trafficSlot, read('studio-traffic.html').trimEnd() + '\n' + trafficSlot)
+    .replace(sharedSlot, read('studio-link.html').trimEnd() + '\n' + sharedSlot);
+};
+
 test('partition strips are static: no keyframes, no animation declarations', () => {
   assert.ok(!/@keyframes/.test(css), 'style.css must not define keyframes');
   assert.ok(!/animation\s*:/.test(css), 'style.css must not declare animations');
@@ -110,9 +122,7 @@ test('studio-copy.json labels still match their source files', () => {
     .replaceAll('Copy Test', 'Studio')
     .replace(/\bTest\b/g, 'Studio');
   let rendered = read('test-module-src/webroot/index.html');
-  const widgetAnchor = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
-  rendered = rendered.replace(widgetAnchor,
-    read('studio-traffic.html').trimEnd() + '\n' + read('studio-link.html').trimEnd() + '\n' + widgetAnchor);
+  rendered = injectWidgets(rendered);
   rendered = rendered.replace('内置出站 · 只读', '内置策略组');
   const panelAnchor = '    <section id="groups-panel" class="card" hidden>';
   rendered = rendered.replace(panelAnchor,
@@ -128,6 +138,21 @@ test('studio-copy.json labels still match their source files', () => {
   assert.ok(!JSON.stringify(copy).includes('应用白名单</h2><p class=\\"notice'), 'notice injection is gone (unified in the source)');
 });
 
+test('the injected overview runs runtime status, live rate, IP policy, AI egress, then sharing', () => {
+  // Mirrors build-studio.py: each widget lands at its own anchor, so the
+  // built overview reads 核心服务 → 运行状态 → 实时速率 → 全局 IP 策略 →
+  // AI 出口联动 → 热点与 USB 共享.
+  const window = new Window({ settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true } });
+  window.document.body.innerHTML = injectWidgets(html).split('<body>')[1].split('</body>')[0];
+  const doc = window.document;
+  const titles = [...doc.querySelectorAll('#overview-panel .ovs')].map(section =>
+    (section.querySelector('h2') || section.querySelector('.master')).textContent.trim());
+  assert.deepEqual(titles,
+    ['Sing-box 服务', '运行状态', '实时速率', '全局 IP 策略', 'AI 出口联动', '热点与 USB 共享代理']);
+  // The dev template keeps its own sections, without the widgets.
+  assert.ok(!html.includes('id="traffic-enabled"') && !html.includes('id="link-refresh"'));
+});
+
 test('built help keeps every control the source help block carries', () => {
   const start = html.indexOf('    <details class="help" id="overview-help">');
   const end = html.indexOf('  </main>', start);
@@ -139,9 +164,7 @@ test('built help keeps every control the source help block carries', () => {
 test('six in-place help roots serve the page anchors in dev and in the injected build', () => {
   // Mirrors build-studio.py render(): the widget and diag injections
   // land first, then the whole dev help block is replaced by studio-help.html.
-  const injected = html
-    .replace('      <div class="ovs"><label class="master">热点与 USB 共享代理',
-      read('studio-traffic.html').trimEnd() + '\n' + read('studio-link.html').trimEnd() + '\n      <div class="ovs"><label class="master">热点与 USB 共享代理')
+  const injected = injectWidgets(html)
     .replace('    <section id="groups-panel" class="card" hidden>',
       '    <section id="groups-panel" class="card" hidden>\n      <div class="proxy-bar"><button id="proxy-refresh" type="button">刷新运行节点</button><p id="proxy-status" role="status"></p></div>\n' + read('studio-diag.html').trimEnd());
   const start = injected.indexOf('    <details class="help" id="overview-help">');

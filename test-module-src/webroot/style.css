@@ -246,7 +246,16 @@ main .savebar { bottom: var(--dock-space); padding-bottom: 12px; }
 .route-hint { grid-column: 1 / -1; color: var(--sub); font-size: 13px; overflow-wrap: anywhere; }
 .route-hint.error { color: var(--danger); }
 .route-order:empty, .route-hint:empty { display: none; }
-#runtime { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--sub); margin: 0 0 6px; line-height: 1.7; white-space: pre-line; }
+/* Safe-DOM runtime status: three block lines. The first line is a flex row -
+   status text left, the last-start duration pushed to the right edge
+   (margin-inline-start:auto, right-aligned) with a small gap; the row and
+   both spans wrap (overflow-wrap) so long names or large text on narrow
+   screens wrap instead of clipping. */
+#runtime { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--sub); margin: 0 0 6px; line-height: 1.7; }
+#runtime .rt-row { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+#runtime .rt-main { min-width: 0; overflow-wrap: anywhere; }
+#runtime .rt-cost { margin-inline-start: auto; text-align: right; overflow-wrap: anywhere; }
+#runtime > div { overflow-wrap: anywhere; }
 main > details.help { margin-top: 12px; }
 #service-enabled:disabled { opacity: .55; }
 #service-restart { width: 100%; background: var(--well); border: 1px solid var(--line); margin: 0; }
@@ -254,7 +263,7 @@ main > details.help { margin-top: 12px; }
 #service-enabled[aria-busy=true] { transition: none; cursor: wait; opacity: .48; }
 
 /* Overview sections: the built DOM runs 核心服务 → 运行状态（fallback 提示紧随
-   #runtime）→ 实时速率 → AI 出口联动 → 热点与 USB 共享. One light divider
+   #runtime）→ 实时速率 → 全局 IP 策略 → AI 出口联动 → 热点与 USB 共享. One light divider
    between neighboring sections, uniform row spacing, and toolbars that wrap
    (with full touch targets) down to 320px. */
 .ovs + .ovs { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 12px; }

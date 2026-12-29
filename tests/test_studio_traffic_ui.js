@@ -16,12 +16,14 @@ const count = points => points.trim() ? points.trim().split(' ').length : 0;
 // WebSocket so one deterministic step drives connect, frames and backoff.
 function fixture(panel = {port: 9090, secret: false}, options = {}) {
   const html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
-  // Mirrors the build: both widget sections land in front of the
-  // shared-networking section; only the rate widget is driven here.
-  const widgets = fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' +
-    fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n';
-  const injected = html.replace('      <div class="ovs"><label class="master">热点与 USB 共享代理',
-    widgets + '      <div class="ovs"><label class="master">热点与 USB 共享代理');
+  // Mirrors the build: the live-rate section lands right before the global
+  // IP policy section, the AI egress section right before the shared one;
+  // only the rate widget is driven here.
+  const trafficSlot = '      <div class="ovs">\n        <div class="toolbar"><h2>全局 IP 策略</h2>';
+  const sharedSlot = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
+  const injected = html
+    .replace(trafficSlot, fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' + trafficSlot)
+    .replace(sharedSlot, fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n' + sharedSlot);
   assert.notEqual(injected, html);
   const window = new Window({ settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true } });
   const document = window.document;

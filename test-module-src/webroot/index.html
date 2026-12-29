@@ -74,6 +74,8 @@
         <div id="runtime" role="status">正在确认服务状态…</div>
         <p id="fallback-hint" class="notice warning" role="status" hidden></p>
       </div>
+      <!-- build-studio.py injects the live-rate .ovs section here, right
+           before the global IP policy section -->
       <div class="ovs">
         <div class="toolbar"><h2>全局 IP 策略</h2><button type="button" data-help="help-overview-ip" aria-label="全局 IP 策略说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><button id="network-save" class="primary" disabled>保存策略</button></div>
         <label class="field">DNS 地址族<select id="network-strategy" aria-label="全局 IP 策略" disabled>
@@ -84,7 +86,7 @@
         </select></label>
         <p class="notice" id="network-hint">保存后需重启核心。</p>
       </div>
-      <!-- build-studio.py injects the live-rate and AI egress .ovs sections here,
+      <!-- build-studio.py injects the AI egress .ovs section here,
            right before the shared-networking section -->
       <div class="ovs"><label class="master">热点与 USB 共享代理<input id="shared-enabled" type="checkbox" disabled></label>
         <div class="group-notice"><p class="notice" id="shared-hint">先开启系统共享，修改后重启核心生效。</p><button type="button" data-help="help-overview-sharing" aria-label="共享代理说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>

@@ -33,12 +33,14 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
   let html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
   if (traffic) {
     const before = html;
-    // Mirrors the build: both widget sections land in front of the
-    // shared-networking section, after runtime status and the fallback hint.
-    const widgets = fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' +
-      fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n';
-    html = html.replace('      <div class="ovs"><label class="master">热点与 USB 共享代理',
-      widgets + '      <div class="ovs"><label class="master">热点与 USB 共享代理');
+    // Mirrors the build: the live-rate section lands right before the global
+    // IP policy section, the AI egress section right before the shared one -
+    // after runtime status and the fallback hint.
+    const trafficSlot = '      <div class="ovs">\n        <div class="toolbar"><h2>全局 IP 策略</h2>';
+    const sharedSlot = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
+    for (const slot of [trafficSlot, sharedSlot]) assert.equal(html.split(slot).length - 1, 1, `anchor drift: ${JSON.stringify(slot)}`);
+    html = html.replace(trafficSlot, fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' + trafficSlot);
+    html = html.replace(sharedSlot, fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n' + sharedSlot);
     assert.notEqual(html, before);
   }
   if (arguments[0]?.diag) {
@@ -265,7 +267,10 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
 }
 
 async function loaded(f) {
-  for (let i = 0; i < 50; i++) {
+  // The budget covers the two 64ms paint fallbacks of a rules save (no frame
+  // ever painted) plus device-load margin; ordinary events resolve on the
+  // first poll, so only genuinely busy spans ever wait.
+  for (let i = 0; i < 300; i++) {
     if (!f.elements.reload.disabled) {
       if (f.initial) { f.initial=false; f.elements['apps-tab'].click(); }
       return;
@@ -863,6 +868,55 @@ test('missing and broken manager API use package-only Android fallback', async (
   }
 });
 
+test('the runtime status renders the regular reply as three safe DOM lines',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  const row=()=>e.runtime.children[0];
+  // The regular running reply: status and the last-start duration share one
+  // flex row (duration pushed right), then the node source line, then the
+  // build/start/repair timings - each its own block line.
+  f.calls.runtime='on running 44 15 10 5 source=web:4\n';
+  await e['refresh-status'].fire('click'); await loaded(f);
+  assert.equal(e.runtime.children.length,3);
+  assert.equal(row().className,'rt-row');
+  assert.equal(row().children[0].className,'rt-main');
+  assert.equal(row().children[0].textContent,'运行中 · 用户配置');
+  assert.equal(row().children[1].className,'rt-cost');
+  assert.equal(row().children[1].textContent,'上次启动耗时 4.4 秒');
+  assert.equal(e.runtime.children[1].className,'rt-source');
+  assert.equal(e.runtime.children[1].textContent,'节点来源：订阅页 · 已加载 4 个');
+  assert.equal(e.runtime.children[2].className,'rt-build');
+  assert.equal(e.runtime.children[2].textContent,'构建与检查 1.5 秒 · 启动 1.0 秒 · 修复 0.5 秒');
+  assert.equal(e.runtime.textContent,'运行中 · 用户配置 上次启动耗时 4.4 秒\n节点来源：订阅页 · 已加载 4 个\n构建与检查 1.5 秒 · 启动 1.0 秒 · 修复 0.5 秒');
+  // Exactly the built nodes - no markup from the reply is ever parsed in.
+  assert.equal(e.runtime.querySelectorAll('*').length,5);
+  // A zero cost and a zero repair keep their original absence.
+  f.calls.runtime='on running 0 15 10 0 source=primary:3\n';
+  await e['refresh-status'].fire('click'); await loaded(f);
+  assert.equal(e.runtime.children.length,3);
+  assert.ok(!row().querySelector('.rt-cost'));
+  assert.equal(row().children[0].textContent,'运行中 · 用户配置');
+  assert.equal(e.runtime.children[1].textContent,'节点来源：自定义清单 · 已加载 3 个');
+  assert.equal(e.runtime.children[2].textContent,'构建与检查 1.5 秒 · 启动 1.0 秒');
+  // The complete-config warning keeps its condition as its own line.
+  f.calls.runtime='on running 28 15 10 0 selected=complete\n';
+  await e['refresh-status'].fire('click'); await loaded(f);
+  assert.equal(e.runtime.children.length,3);
+  assert.equal(e.runtime.children[1].className,'rt-warn');
+  assert.equal(e.runtime.children[1].textContent,'完整配置未在运行，若已重启请查看日志。');
+  assert.equal(e.runtime.children[2].className,'rt-build');
+  // A stopped-with-error reply stays a plain row without the duration; the
+  // timing line keeps its own numeric condition even for stopped states.
+  f.calls.runtime='off error 0 0 0 0\n';
+  await e['refresh-status'].fire('click'); await loaded(f);
+  assert.equal(e.runtime.children.length,2);
+  assert.equal(row().className,'rt-row');
+  assert.equal(row().children[0].textContent,'已停止 · 上次启动失败');
+  assert.ok(!row().querySelector('.rt-cost'));
+  assert.equal(e.runtime.children[1].className,'rt-build');
+  assert.equal(e.runtime.children[1].textContent,'构建与检查 0.0 秒 · 启动 0.0 秒');
+  assert.equal(e.runtime.textContent,'已停止 · 上次启动失败\n构建与检查 0.0 秒 · 启动 0.0 秒');
+});
+
 test('ordinary browser fails closed without leaving target selector disabled', async () => {
   const f = fixture({ bridge: 'none' }); await loaded(f);
   assert.match(f.elements.message.textContent, /管理器 root 桥接/);
@@ -1093,11 +1147,17 @@ test('a hung rules check keeps the save busy and collapses repeat taps', async (
   const task=save.fire('click');
   assert.equal(save.textContent,'检查中…');
   assert.ok(save.disabled && save.getAttribute('aria-busy')==='true');
+  // The busy state is synchronous, but the check itself waits for a frame.
+  assert.equal(f.checks.length,0);
   // Repeat clicks while the real check hangs: still exactly one request.
   save.click();
   save.click();
+  f.paint(); await new Promise(resolve=>setTimeout(resolve,0));
   assert.equal(f.checks.length,1);
   assert.equal(f.saves.length,0);
+  f.flushUpdates(); await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(save.textContent,'保存中…');  // the write phase is painted too
+  f.paint(); await new Promise(resolve=>setTimeout(resolve,0));
   f.flushUpdates(); await task;
   // The write went through once; the committed page has no draft left.
   assert.equal(f.checks.length,1); assert.equal(f.saves.length,1);
@@ -1125,18 +1185,65 @@ test('a hung rules save writes only once and recovers disabled by dirty', async 
   directRule(e);
   const save=e['rules-save'];
   const task=save.fire('click');
-  await new Promise(resolve=>setTimeout(resolve,15)); // the check settles first
+  // Advance the check phase by hand: its frame lands, the reply is a
+  // microtask, so one paint plus one tick reaches the write phase.
+  f.paint(); await new Promise(resolve=>setTimeout(resolve,0));
   assert.equal(save.textContent,'保存中…');
   assert.ok(save.disabled && save.getAttribute('aria-busy')==='true');
   // The check before the write already completed: exactly one each.
   assert.equal(f.checks.length,1);
+  assert.equal(f.saves.length,0);  // the write still waits for its own frame
   save.click(); save.click();
+  f.paint(); await new Promise(resolve=>setTimeout(resolve,0));
   assert.equal(f.saves.length,1);
   f.flushUpdates(); await task;
   assert.equal(f.saves.length,1);
   assert.equal(save.textContent,'保存规则');
   assert.ok(save.disabled && save.getAttribute('aria-busy')===null);
   assert.ok(e['rules-dirty'].hidden);
+});
+test('the rules save paints the busy relabel before each bridge call', async () => {
+  const f=fixture(); await loaded(f); const e=f.elements;
+  directRule(e);
+  const save=e['rules-save'];
+  const task=save.fire('click');
+  // Synchronously busy - relabelled, disabled, aria-busy - while the check
+  // itself still waits for the first paint.
+  assert.equal(save.textContent,'检查中…');
+  assert.ok(save.disabled && save.getAttribute('aria-busy')==='true');
+  assert.equal(f.checks.length,0); assert.equal(f.saves.length,0);
+  f.paint(); await new Promise(resolve=>setTimeout(resolve,0));
+  // The check settled in microtasks, so the write phase relabelled already -
+  // but the save command still holds for its own paint.
+  assert.equal(f.checks.length,1);
+  assert.equal(save.textContent,'保存中…');
+  assert.equal(f.saves.length,0);
+  f.paint(); await task;
+  assert.equal(f.saves.length,1);
+  assert.equal(save.textContent,'保存规则');
+  assert.ok(save.getAttribute('aria-busy')===null);
+});
+test('no frame at all falls back to the 64ms timeout, and a failed check writes nothing', async () => {
+  // No f.paint() anywhere: the 64ms fallback drives both phases, so a
+  // WebView that never reports a frame still saves.
+  const f=fixture(); await loaded(f); const e=f.elements;
+  directRule(e);
+  const save=e['rules-save'];
+  const task=save.fire('click');
+  assert.equal(f.checks.length,0);  // no frame arrived, nothing was sent
+  await task;
+  assert.equal(f.checks.length,1); assert.equal(f.saves.length,1);
+  assert.equal(save.textContent,'保存规则');
+  // A failed check is a zero-write outcome: draft and button both survive.
+  const failed=fixture({failCheck:true}); await loaded(failed);
+  directRule(failed.elements);
+  await failed.elements['rules-save'].fire('click');
+  assert.equal(failed.checks.length,1);
+  assert.equal(failed.saves.length,0);
+  assert.match(failed.elements.message.textContent,/检查失败/);
+  assert.equal(failed.elements['rules-save'].textContent,'保存规则');
+  assert.ok(!failed.elements['rules-save'].disabled);
+  assert.ok(!failed.elements['rules-dirty'].hidden);
 });
 test('a failed rules save restores the save button and keeps the draft', async () => {
   const f=fixture({failSave:true}); await loaded(f); const e=f.elements;

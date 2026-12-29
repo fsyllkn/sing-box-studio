@@ -216,13 +216,15 @@ fi''')
     if p.name == 'index.html':
         # Overview layout targets the built DOM, not the source template:
         # core service -> runtime status (fallback hint right under #runtime)
-        # -> live rate -> AI egress link -> shared networking. Both widgets
-        # inject as whole .ovs sections in front of the shared-networking one.
+        # -> live rate -> global IP policy -> AI egress link -> shared
+        # networking. Each widget injects as a whole .ovs section at its own
+        # anchor, and every anchor is checked for uniqueness.
+        anchor = '      <div class="ovs">\n        <div class="toolbar"><h2>全局 IP 策略</h2>'
+        if text.count(anchor) != 1: raise ValueError('unexpected overview traffic slot')
+        text = text.replace(anchor, Path('studio-traffic.html').read_text().rstrip() + '\n' + anchor)
         anchor = '      <div class="ovs"><label class="master">热点与 USB 共享代理'
         if text.count(anchor) != 1: raise ValueError('unexpected overview layout')
-        widgets = (Path('studio-traffic.html').read_text().rstrip() + '\n' +
-                   Path('studio-link.html').read_text().rstrip() + '\n')
-        text = text.replace(anchor, widgets + anchor)
+        text = text.replace(anchor, Path('studio-link.html').read_text().rstrip() + '\n' + anchor)
         text = text.replace('<footer>SH SING-BOX ', '<footer>Sing Box ')
         text = text.replace('POLICY STUDIO &nbsp; · &nbsp; ', f'POLICY STUDIO {CODENAME} &nbsp; · &nbsp; ')
         text, count = re.subn(r'(<footer>[^<]*POLICY STUDIO[^<]*?· &nbsp; )[^<]+(?=</footer>)', rf'\g<1>v{VERSION}', text)

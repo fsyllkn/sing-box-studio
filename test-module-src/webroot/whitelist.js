@@ -453,6 +453,35 @@
     // A complete-config state read also pauses the network strategy editor.
     syncNetwork();
   }
+  // #runtime renders through safe DOM calls only - the state reply is plain
+  // text inside textContent nodes, never markup. The regular reply is three
+  // block lines: the status plus the last-start duration on one flex row
+  // (the duration pushed to the right edge), then the node source line, then
+  // the build/start/repair timing line.
+  function renderRuntime(main, duration, lines) {
+    const box = $('runtime');
+    box.replaceChildren();
+    const row = document.createElement('div');
+    row.className = 'rt-row';
+    const label = document.createElement('span');
+    label.className = 'rt-main';
+    label.textContent = main;
+    row.append(label);
+    if (duration) {
+      const right = document.createElement('span');
+      right.className = 'rt-cost';
+      right.textContent = duration;
+      row.append(' ', right);
+    }
+    box.append(row);
+    for (const [cls, text] of lines || []) {
+      box.append('\n');
+      const line = document.createElement('div');
+      line.className = cls;
+      line.textContent = text;
+      box.append(line);
+    }
+  }
   async function showStatus() {
     const request = ++statusRequest;
     const labels = {setup:'初始化模式 · 代理分组已阻断',running:'用户配置', running_default_providers:'用户配置 · 默认节点', fallback:'默认配置 · 用户节点',
@@ -474,10 +503,15 @@
       if (fields.includes('source=complete')) labels.running='完整 Sing-box 配置';
       const text = {on:'运行中 · '+labels[status],off:status==='error'?'已停止 · 上次启动失败':'已停止',
         blocked:'请确认 Test 已启用、安装已完成且原模块已停用',recovering:'守护进程运行中 · '+(labels[status] || '恢复中'),stopping:'正在停止…'};
-      $('runtime').textContent = (text[state] || '无法确认进程身份，请刷新状态') + (Number(cost) > 0 ? `\n上次启动耗时 ${(cost/10).toFixed(1)} 秒` : '');
-      if (state==='on' && fields.includes('selected=complete') && !fields.includes('source=complete')) $('runtime').textContent+='\n完整配置未在运行，若已重启请查看日志。';
       const source=fields.map(f=>/^source=(web|primary):(\d+)$/.exec(f)).find(Boolean);
-      if (state==='on' && source) $('runtime').textContent+='\n节点来源：'+(source[1]==='web'?'订阅页':'自定义清单')+' · 已加载 '+source[2]+' 个';
+      // Every extra line keeps its original condition: a reply without a
+      // source, without numeric timings or without the complete-config
+      // mismatch simply renders fewer lines.
+      const lines=[];
+      if (state==='on' && fields.includes('selected=complete') && !fields.includes('source=complete')) lines.push(['rt-warn','完整配置未在运行，若已重启请查看日志。']);
+      if (state==='on' && source) lines.push(['rt-source','节点来源：'+(source[1]==='web'?'订阅页':'自定义清单')+' · 已加载 '+source[2]+' 个']);
+      if ([build, launch, repair].every(n => /^\d+$/.test(n))) lines.push(['rt-build',`构建与检查 ${(build/10).toFixed(1)} 秒 · 启动 ${(launch/10).toFixed(1)} 秒` + (Number(repair) ? ` · 修复 ${(repair/10).toFixed(1)} 秒` : '')]);
+      renderRuntime(text[state] || '无法确认进程身份，请刷新状态', Number(cost) > 0 ? `上次启动耗时 ${(cost/10).toFixed(1)} 秒` : '', lines);
       // The subscriptions title leads with the effective providers. The tier
       // words name the template/node mix, the parenthetical the source and
       // count - both strictly from fields this same reply already carried,
@@ -493,13 +527,10 @@
         live=tier+(source?`（${source[1]==='web'?'订阅页导入':'providers.json'} ${source[2]} 个）`:'');
       }
       $('sub-live').textContent='当前生效的 Providers：'+live;
-      if ([build, launch, repair].every(n => /^\d+$/.test(n))) {
-        $('runtime').textContent += ` · 构建与检查 ${(build/10).toFixed(1)} 秒 · 启动 ${(launch/10).toFixed(1)} 秒` + (Number(repair) ? ` · 修复 ${(repair/10).toFixed(1)} 秒` : '');
-      }
     } catch (_) {
       if (request !== statusRequest) return;
       $('fallback-hint').hidden = true;
-      serviceState = 'unknown'; $('runtime').textContent = '服务状态读取失败，请刷新状态。';
+      serviceState = 'unknown'; renderRuntime('服务状态读取失败，请刷新状态。');
       // A failed state read leaves the effective providers unknown - never
       // a guess and never the previous line.
       $('sub-live').textContent = '当前生效的 Providers：未知 · 状态读取失败，请刷新。';
@@ -509,6 +540,15 @@
   $('refresh-status').onclick = () => { if (!busy && !switching) { showStatus(); loadShared(); } };
   serviceSwitch.onchange = () => changeService(serviceSwitch.checked?'start':'stop');
   $('service-restart').onclick = () => changeService('restart');
+  // Let WebView paint locked controls before a manager-bridge call: rAF plus
+  // the next task, with the 64ms timeout as the fallback when no frame ever
+  // arrives - never a fixed sleep.
+  function nextPaint() {
+    return new Promise(resolve=>{
+      const fallback=setTimeout(resolve,64);
+      window.requestAnimationFrame(()=>{ clearTimeout(fallback); setTimeout(resolve,0); });
+    });
+  }
   async function changeService(op) {
     const start=op==='start', restart=op==='restart';
     if (busy || switching || (home.busy && !home.reading) || page !== 'overview' || serviceSwitch.disabled ||
@@ -517,12 +557,9 @@
     if (start) serviceSwitch.setAttribute('aria-busy','true');
     setBusy(true); message('');
     $('fallback-hint').hidden=true;
-    $('runtime').textContent = restart ? '正在重启 Sing-box 核心，应用已保存配置…' : start ? 'sing box启动中' : '正在停止 Sing-box…';
+    renderRuntime(restart ? '正在重启 Sing-box 核心，应用已保存配置…' : start ? 'sing box启动中' : '正在停止 Sing-box…');
     // Let WebView paint the locked switch before entering the manager bridge.
-    if (start || restart) await new Promise(resolve=>{
-      const fallback=setTimeout(resolve,64);
-      window.requestAnimationFrame(()=>{ clearTimeout(fallback); setTimeout(resolve,0); });
-    });
+    if (start || restart) await nextPaint();
     let failure = '';
     try { await serviceRpc(op); }
     catch (error) { failure = error.message; }
@@ -892,9 +929,14 @@
     // repeat tap mid-flight can never queue a second request.
     const button = scope === 'rules' && op === 'save' ? $('rules-save') : null;
     const label = button?.textContent;
+    // The rules save paints each phase before its bridge call: the busy
+    // relabel above lands on screen before the (heavy) candidate build and
+    // the check, the write-phase relabel before the save itself - so the
+    // user never waits a beat on a silent button.
     if (button) { button.disabled = true; button.setAttribute('aria-busy','true'); button.textContent = '检查中…'; }
     setBusy(true); message(op === 'preview' ? '正在读取本地节点名称…' : `正在检查${title}…`);
     try {
+      if (button) await nextPaint();
       const request = {revision, policy:studio.candidate(sections[scope])};
       if (op === 'preview') {
         studio.preview(JSON.parse(await rpc('preview',loadedTarget,request)));
@@ -906,7 +948,7 @@
       const note = (report.warning ? '候选配置通过检查，但有来源或回退警告。' : (off ? '候选配置' : title)+'通过核心检查。') + off;
       if (op === 'check' || (report.warning && !confirm(note+'仍要保存？'))) { message(note+'未写入配置。'); return; }
       message('检查通过，正在保存…');
-      if (button) button.textContent = '保存中…';
+      if (button) { button.textContent = '保存中…'; await nextPaint(); }
       install(JSON.parse(await rpc('save',loadedTarget,request)),scope);
       message(`${title}已保存 · 待应用，请在总览启动或重启核心。` + off + (dirty() || home.dirty ? '其他页草稿已保留。' : ''));
     } catch (error) { message(error.message, true); }

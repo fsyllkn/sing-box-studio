@@ -44,12 +44,12 @@ function buildSources() {
     whitelist = whitelist.replace(anchor, replacement);
   }
   let html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
-  // Mirrors the build: both widget sections land in front of the
-  // shared-networking section, after runtime status and the fallback hint.
-  const widgets = fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' +
-    fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n';
-  html = html.replace('      <div class="ovs"><label class="master">热点与 USB 共享代理',
-    widgets + '      <div class="ovs"><label class="master">热点与 USB 共享代理');
+  // Mirrors the build: the live-rate section lands right before the global
+  // IP policy section, the AI egress section right before the shared one.
+  const trafficSlot = '      <div class="ovs">\n        <div class="toolbar"><h2>全局 IP 策略</h2>';
+  const sharedSlot = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
+  html = html.replace(trafficSlot, fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' + trafficSlot);
+  html = html.replace(sharedSlot, fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n' + sharedSlot);
   return { whitelist, html };
 }
 
