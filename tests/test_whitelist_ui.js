@@ -201,7 +201,11 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
         else if (script === 'studio-traffic') output = JSON.stringify({uploadTotal:1024,downloadTotal:2048});
         else if (script==='app-routes') output = JSON.stringify(routes);
         else if (command.includes("'catalog'")) output = JSON.stringify(catalog);
-        else if (command.includes("'check'")) { checks.push(request); output = '{"warning":false}'; if (failCheck || request.revision !== snapshot.revision) {errno=1;error='检查失败';} }
+        else if (command.includes("'check'")) {
+          checks.push(request); output = f0.checkWarning ? '{"warning":true}' : '{"warning":false}';
+          if (failCheck || request.revision !== snapshot.revision) {errno=1;error='检查失败';}
+          else if (f0.hangCheck) { pendingUpdates.push(() => window[callback](0, output, '')); return; }
+        }
         else if (command.includes("'preview'")) output = JSON.stringify([{tag:'新组',sources:[{source:'self',state:'ready',count:1,names:['东京 <b>']},{source:'other',state:'pending',count:0,names:[]}]}]);
         else if (command.includes("'history'")) output = JSON.stringify({revision:snapshot.revision,backups:['20261213-130000-1-'+revision]});
         else if (command.includes("'restore'")) { saved.delete(target); output = JSON.stringify({revision,packages,policy}); }
@@ -210,8 +214,19 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
           else output = JSON.stringify(snapshot);
         } else if (script === 'service-control') {
           const op = command.split("'").at(-2);
-          assert.ok(['start','restart','stop','state','logs'].includes(op));
-          if (op === 'logs') output=calls.logs || '';
+          assert.ok(['start','restart','stop','state','logs','logs-raw-core','logs-raw-module'].includes(op));
+          if (op === 'logs') {
+            if (calls.failLogs) { errno = 1; error = 'Synthetic logs failure'; }
+            else output = calls.logs || '';
+          }
+          else if (op.startsWith('logs-raw-')) {
+            // Synthetic raw text only. rawHang parks the reply so a test can
+            // leave the page first and prove the late reply never backfills.
+            (calls.rawOps ||= []).push(op);
+            output=(calls.raw || {})[op] || '';
+            if (calls.rawFail) { errno = 1; error = 'Synthetic raw log failure'; }
+            else if (calls.rawHang) { pendingUpdates.push(() => window[callback](0, output, '')); return; }
+          }
           else if (op === 'state') {
             if (f0.failState) { errno = 1; error = 'Synthetic state failure'; }
             else output = calls.runtime || `${calls.service} ${calls.service==='on'?'running':'stopped'} 28 15 10 0\n`;
@@ -229,6 +244,9 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
             saved.set(target,{...next,revision:(10+saves.length).toString(16).repeat(64).slice(0,64)});
             output = JSON.stringify(saved.get(target));
           }
+          // A hanging save keeps the reply pending until flushUpdates, so a
+          // test can tap the save button again while the write is in flight.
+          if (f0.hangSave && !errno) { pendingUpdates.push(() => window[callback](0, output, '')); return; }
         } else throw new Error('Unexpected RPC');
         queueMicrotask(() => window[callback](errno, output, error));
       },
@@ -949,6 +967,14 @@ function rule(e) {
   e['target-choice'].value = e['target-choice'].querySelector('option[value^="c:"]').value;
   e.accept.click(); assert.ok(!e.editor.open,e['editor-error'].textContent);
 }
+// A rule draft onto a builtin outbound needs no committed group first, so a
+// test can drive the real rules save without any groups save in the way.
+function directRule(e) {
+  e['rules-tab'].click(); e['add-rule'].click(); e['entry-name'].value = '直连域名';
+  e['rule-values'].value = 'example.org';
+  e['target-choice'].value = 'b:direct'; e.accept.click();
+  assert.ok(!e.editor.open,e['editor-error'].textContent);
+}
 test('app picker alone compares first pure package policy, template and runtime, preserving selections across filters', async () => {
   const packages=['com.example.keep','com.example.system','org.missing.app'];
   const template={rules:[{packages:packages.slice(0,2),outbound:'AI'}]};
@@ -1059,6 +1085,82 @@ test('UTF-8 group and ordered rules commit separately, requiring the referenced 
   assert.deepEqual(p.rules[0].values,['example.org','example.com']);
   assert.equal(p.groups[0].id,p.rules[0].target.id); assert.equal(p.rules[0].type,'domain_suffix');
   assert.ok(e['rules-save'].disabled); assert.match(e.message.textContent,/待应用/);
+});
+test('a hung rules check keeps the save busy and collapses repeat taps', async () => {
+  const f=fixture({hangCheck:true}); await loaded(f); const e=f.elements;
+  directRule(e);
+  const save=e['rules-save'];
+  const task=save.fire('click');
+  assert.equal(save.textContent,'检查中…');
+  assert.ok(save.disabled && save.getAttribute('aria-busy')==='true');
+  // Repeat clicks while the real check hangs: still exactly one request.
+  save.click();
+  save.click();
+  assert.equal(f.checks.length,1);
+  assert.equal(f.saves.length,0);
+  f.flushUpdates(); await task;
+  // The write went through once; the committed page has no draft left.
+  assert.equal(f.checks.length,1); assert.equal(f.saves.length,1);
+  assert.equal(save.textContent,'保存规则');
+  assert.ok(save.disabled && save.getAttribute('aria-busy')===null);
+});
+test('a failed rules check keeps the draft and restores the save button', async () => {
+  const f=fixture({failCheck:true}); await loaded(f); const e=f.elements;
+  directRule(e);
+  const save=e['rules-save'];
+  await save.fire('click');
+  assert.match(e.message.textContent,/检查失败/);
+  assert.equal(save.textContent,'保存规则');
+  assert.ok(!save.disabled, 'the surviving draft keeps the save button enabled');
+  assert.equal(save.getAttribute('aria-busy'),null);
+  assert.ok(!e['rules-dirty'].hidden);
+  // Retrying issues the real check again, still one request per attempt.
+  const checksBefore=f.checks.length;
+  await save.fire('click');
+  assert.equal(f.checks.length,checksBefore+1);
+  assert.equal(f.saves.length,0);
+});
+test('a hung rules save writes only once and recovers disabled by dirty', async () => {
+  const f=fixture({hangSave:true}); await loaded(f); const e=f.elements;
+  directRule(e);
+  const save=e['rules-save'];
+  const task=save.fire('click');
+  await new Promise(resolve=>setTimeout(resolve,15)); // the check settles first
+  assert.equal(save.textContent,'保存中…');
+  assert.ok(save.disabled && save.getAttribute('aria-busy')==='true');
+  // The check before the write already completed: exactly one each.
+  assert.equal(f.checks.length,1);
+  save.click(); save.click();
+  assert.equal(f.saves.length,1);
+  f.flushUpdates(); await task;
+  assert.equal(f.saves.length,1);
+  assert.equal(save.textContent,'保存规则');
+  assert.ok(save.disabled && save.getAttribute('aria-busy')===null);
+  assert.ok(e['rules-dirty'].hidden);
+});
+test('a failed rules save restores the save button and keeps the draft', async () => {
+  const f=fixture({failSave:true}); await loaded(f); const e=f.elements;
+  directRule(e);
+  const save=e['rules-save'];
+  await save.fire('click');
+  assert.match(e.message.textContent,/changed/);
+  assert.equal(save.textContent,'保存规则');
+  assert.ok(!save.disabled, 'the surviving draft keeps the save button enabled');
+  assert.equal(save.getAttribute('aria-busy'),null);
+  assert.ok(!e['rules-dirty'].hidden);
+  assert.equal(f.checks.length,1); assert.equal(f.saves.length,1);
+});
+test('a rejected warning confirm restores the save button and keeps the draft', async () => {
+  const f=fixture({checkWarning:true}); await loaded(f); const e=f.elements;
+  directRule(e);
+  f.denyConfirm();
+  const save=e['rules-save'];
+  await save.fire('click');
+  assert.equal(f.confirmations.at(-1),'候选配置通过检查，但有来源或回退警告。仍要保存？');
+  assert.equal(save.textContent,'保存规则');
+  assert.ok(!save.disabled && save.getAttribute('aria-busy')===null);
+  assert.ok(!e['rules-dirty'].hidden);
+  assert.equal(f.checks.length,1); assert.equal(f.saves.length,0);
 });
 test('replace referenced selector for domain and package rules without changing interception', async () => {
   const f = fixture(); await loaded(f); const e = f.elements;
@@ -1489,6 +1591,235 @@ test('logs keep whitelisted CONFIG_DIAG lines, stamped WARN stays amber, and pro
   assert.match(e['logs-errors'].textContent,/对端重置了连接/);
   assert.ok(e['logs-errors'].querySelector('.log-warn'));
   assert.ok(!e['logs-errors'].querySelector('.log-bad'));
+});
+// Raw on-device log view (log plan A step 2): plain textContent, per-kind
+// loading, synchronized refresh, and cleared on leave/background with a late
+// reply that can never backfill the cleared view. Mock data is synthetic only.
+test('raw logs load per kind, refresh in sync, and render as plain text only',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.raw={'logs-raw-module':'=== watcher.log ===\n2026-12-29 10:00:00 running\n<script>bad()</script> <img src=x onerror=bad()> raw module line\n',
+    'logs-raw-core':'INFO raw core line\n'};
+  await e['logs-tab'].fire('click');
+  assert.equal(e['logs-raw-heading'].textContent,'服务日志原文');
+  assert.ok(e['logs-summary'].open,'the sanitized summary stays and folds');
+  assert.ok(e['logs-raw'].textContent.includes('=== watcher.log ==='));
+  assert.ok(e['logs-raw'].textContent.includes('raw module line'));
+  // textContent rendering: injected markup stays literal text, and the raw
+  // block itself never becomes copyable (no spans, no .copyable class).
+  assert.equal(e['logs-raw'].querySelectorAll('img,script,span').length,0);
+  assert.ok(!e['logs-raw'].classList.contains('copyable'));
+  e['logs-kind'].value='core'; await e['logs-kind'].fire('change');
+  assert.equal(e['logs-raw-heading'].textContent,'内核日志原文');
+  assert.ok(e['logs-raw'].textContent.includes('INFO raw core line'));
+  assert.ok(!e['logs-raw'].textContent.includes('raw module line'));
+  assert.deepEqual(f.calls.rawOps.slice(-1),['logs-raw-core'],'the kind switch re-reads with the core operation');
+  await e['logs-refresh'].fire('click');
+  assert.ok(e['logs-raw'].textContent.includes('INFO raw core line'));
+  assert.deepEqual(f.calls.rawOps.slice(-1),['logs-raw-core'],'refresh reloads the raw text too');
+  e['logs-kind'].value='module'; await e['logs-kind'].fire('change');
+  f.calls.raw={'logs-raw-module':''};
+  await e['logs-refresh'].fire('click');
+  assert.match(e['logs-raw'].textContent,/暂无日志原文/,'an empty raw reply explains itself');
+});
+test('a raw log failure never disturbs the sanitized summary',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.logs='2026-12-19 10:00:00 running\n';
+  f.calls.raw={'logs-raw-module':'irrelevant'}; f.calls.rawFail=true;
+  await e['logs-tab'].fire('click');
+  assert.match(e['logs-raw'].textContent,/原文读取失败/);
+  assert.match(e['logs-events'].textContent,/启动成功/);
+  assert.match(e['logs-status'].textContent,/启动 1 条/);
+});
+test('leaving the logs page clears the raw text and late replies never backfill',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.raw={'logs-raw-module':'raw pending line\n'};
+  f.calls.rawHang=true;
+  await e['logs-tab'].fire('click');
+  assert.match(e['logs-raw'].textContent,/正在读取原文/);
+  // Switching the kind while a reply is in flight re-reads the other kind.
+  f.calls.raw={'logs-raw-core':'raw core line\n'};
+  e['logs-kind'].value='core'; await e['logs-kind'].fire('change');
+  assert.match(e['logs-raw'].textContent,/正在读取原文/);
+  // Leave the page: the raw text is dropped even though no reply landed.
+  await e['overview-tab'].fire('click');
+  assert.equal(e['logs-raw'].textContent,'');
+  // The late replies land after the leave: they must not backfill anything.
+  f.flushUpdates();
+  assert.equal(e['logs-raw'].textContent,'');
+  // Returning re-reads; the fresh reply may land now.
+  await e['logs-tab'].fire('click');
+  assert.match(e['logs-raw'].textContent,/正在读取原文|raw core line/);
+  f.flushUpdates();
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(e['logs-raw'].textContent.includes('raw core line'));
+});
+test('backgrounding drops the raw text and the foreground re-reads it',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.raw={'logs-raw-module':'raw module line\n'};
+  const document=f.window.document;
+  await e['logs-tab'].fire('click');
+  assert.ok(e['logs-raw'].textContent.includes('raw module line'));
+  Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+  document.dispatchEvent(new f.window.Event('visibilitychange'));
+  assert.equal(e['logs-raw'].textContent,'');
+  Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});
+  document.dispatchEvent(new f.window.Event('visibilitychange'));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(e['logs-raw'].textContent.includes('raw module line'),'the visible foreground re-reads');
+});
+// Summary sharing (log plan A step 3): only recognized entries of the
+// current kind, never raw text, never stale data from a running or failed
+// read. Everything below runs on synthetic mock data only.
+test('summary copy and export share only the current kind, never raw or stale text',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  const copied=[];
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:{writeText:async text=>copied.push(text)}});
+  const created=[],revoked=[],downloads=[];
+  Object.defineProperty(f.window.URL,'createObjectURL',{configurable:true,value:blob=>{created.push(blob);return 'blob:stub';}});
+  Object.defineProperty(f.window.URL,'revokeObjectURL',{configurable:true,value:u=>revoked.push(u)});
+  f.window.HTMLAnchorElement.prototype.click=function(){downloads.push(this.download);};
+  f.calls.logs='2026-12-19 10:00:00 running\n2026-12-19 10:00:01 try_user\nbuild.log · WARN · missing imported node file  ↳ 解释：缺少本地节点文件\ncore.log · ERROR · address already in use  ↳ 解释：端口已被占用\nunrecognized secret-raw-line\n';
+  f.calls.raw={'logs-raw-module':'=== watcher.log ===\nsensitive raw secret\n'};
+  await e['logs-tab'].fire('click');
+  await e['logs-copy-summary'].fire('click');
+  assert.equal(copied.length,1);
+  assert.ok(copied[0].includes('【服务启动记录】')&&copied[0].includes('missing imported node file'));
+  assert.ok(!copied[0].includes('sensitive raw secret')&&!copied[0].includes('unrecognized secret-raw-line'));
+  // The core kind shares only kernel diagnostics, never service events.
+  e['logs-kind'].value='core'; await e['logs-kind'].fire('change');
+  await e['logs-copy-summary'].fire('click');
+  assert.equal(copied.length,2);
+  assert.ok(copied[1].includes('端口已被占用')&&!copied[1].includes('【服务启动记录】'));
+  // Export is a local txt download and the page never claims it was saved.
+  await e['logs-export-summary'].fire('click');
+  assert.equal(created.length,1);
+  assert.match(e['logs-status'].textContent,/已发起摘要导出/);
+  assert.ok(!e['logs-status'].textContent.includes('已保存'));
+  assert.equal(downloads.length,1);
+  assert.match(downloads[0],/^singbox-logs-summary-\d{8}-\d{6}\.txt$/);
+  assert.equal(await created[0].text(),'\ufeff'+copied[1]);
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(revoked,['blob:stub'],'the object URL is released');
+  // Unrecognized-only logs never fall back to the raw text.
+  f.calls.logs='unrecognized secret-raw-line\n';
+  await e['logs-refresh'].fire('click');
+  await e['logs-copy-summary'].fire('click');
+  assert.equal(copied.length,2);
+  assert.match(e['logs-status'].textContent,/没有可复制的脱敏摘要/);
+  // A failed read refuses to share the stale summary.
+  f.calls.failLogs=true;
+  await e['logs-refresh'].fire('click');
+  await e['logs-copy-summary'].fire('click');
+  assert.equal(copied.length,2);
+  assert.match(e['logs-status'].textContent,/暂不提供摘要/);
+});
+test('raw sharing confirms the specific risk first and cancelling stays silent',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  const copied=[];
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:{writeText:async text=>copied.push(text)}});
+  const created=[];
+  Object.defineProperty(f.window.URL,'createObjectURL',{configurable:true,value:blob=>{created.push(blob);return 'blob:stub';}});
+  f.calls.raw={'logs-raw-module':'sensitive raw secret\n'};
+  await e['logs-tab'].fire('click');
+  assert.ok(e['logs-raw'].textContent.includes('sensitive raw secret'));
+  f.denyConfirm();
+  await e['logs-copy-raw'].fire('click');
+  assert.equal(copied.length,0);
+  assert.ok(f.confirmations.length>=1&&f.confirmations.some(t=>t.includes('未经脱敏')&&t.includes('复制')),'the copy risk is spelled out');
+  await e['logs-export-raw'].fire('click');
+  assert.ok(f.confirmations.some(t=>t.includes('未脱敏')&&t.includes('导出')&&t.includes('删除')),'the export risk is spelled out');
+  assert.equal(created.length,0,'a cancelled export never starts a download');
+  assert.equal(copied.length,0);
+});
+test('confirmed raw operations copy the current text and start a local txt download',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  const copied=[];
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:{writeText:async text=>copied.push(text)}});
+  const created=[],revoked=[],downloads=[];
+  Object.defineProperty(f.window.URL,'createObjectURL',{configurable:true,value:blob=>{created.push(blob);return 'blob:raw';}});
+  Object.defineProperty(f.window.URL,'revokeObjectURL',{configurable:true,value:u=>revoked.push(u)});
+  f.window.HTMLAnchorElement.prototype.click=function(){downloads.push(this.download);};
+  f.calls.raw={'logs-raw-module':'sensitive raw secret\n'};
+  await e['logs-tab'].fire('click');
+  await e['logs-copy-raw'].fire('click');
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(copied,['sensitive raw secret\n']);
+  assert.ok(e['logs-copy-raw'].classList.contains('copy-ok'));
+  await e['logs-export-raw'].fire('click');
+  assert.equal(created.length,1);
+  assert.equal(downloads.length,1);
+  assert.match(downloads[0],/^singbox-logs-raw-\d{8}-\d{6}\.txt$/);
+  assert.match(e['logs-status'].textContent,/已发起原文导出/);
+  assert.ok(!e['logs-status'].textContent.includes('已保存'));
+  assert.equal(await created[0].text(),'\ufeffsensitive raw secret\n');
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(revoked.includes('blob:raw'),'the object URL is released');
+});
+test('raw sharing refuses during reads, after failures or kind switches, and never falls back in the background',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  const copied=[];
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:{writeText:async text=>copied.push(text)}});
+  // A failed raw read leaves nothing to share and never opens the risk dialog.
+  f.calls.rawFail=true; f.calls.raw={'logs-raw-module':'sensitive\n'};
+  await e['logs-tab'].fire('click');
+  await e['logs-copy-raw'].fire('click');
+  assert.equal(copied.length,0);
+  assert.equal(f.confirmations.length,0,'refusal happens before the risk dialog');
+  assert.match(e['logs-status'].textContent,/原文暂不可用/);
+  // A kind switch invalidates the in-flight raw text the same way.
+  f.calls.rawFail=false; f.calls.rawHang=true; f.calls.raw={'logs-raw-core':'core secret\n'};
+  e['logs-kind'].value='core'; await e['logs-kind'].fire('change');
+  await e['logs-copy-raw'].fire('click');
+  assert.equal(copied.length,0); assert.equal(f.confirmations.length,0);
+  assert.match(e['logs-status'].textContent,/原文暂不可用/);
+  // A clipboard denial that lands while backgrounded must not paste the raw
+  // text through the textarea fallback.
+  f.calls.rawHang=false;
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,
+    value:{writeText:()=>new Promise((_,rej)=>setTimeout(()=>rej(new Error('denied')),5))}});
+  const commands=[];
+  Object.defineProperty(f.window.document,'execCommand',{configurable:true,value:cmd=>{commands.push(cmd);return false;}});
+  await e['logs-refresh'].fire('click');
+  assert.ok(e['logs-raw'].textContent.includes('core secret'));
+  const textareas=f.window.document.querySelectorAll('textarea').length;
+  await e['logs-copy-raw'].fire('click');
+  Object.defineProperty(f.window.document,'hidden',{configurable:true,get:()=>true});
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(commands.length,0,'no textarea fallback while backgrounded');
+  assert.equal(f.window.document.querySelectorAll('textarea').length,textareas);
+  assert.ok(e['logs-copy-raw'].classList.contains('copy-fail'));
+});
+test('a delayed clipboard denial after a kind switch never falls back to the old raw text',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  f.calls.raw={'logs-raw-module':'module raw secret\n','logs-raw-core':'core raw secret\n'};
+  // The async clipboard write rejects only after a delay, so the copy is
+  // still in flight when the kind switches and the new kind loads fine.
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,
+    value:{writeText:()=>new Promise((_,rej)=>setTimeout(()=>rej(new Error('denied')),8))}});
+  const commands=[];
+  Object.defineProperty(f.window.document,'execCommand',{configurable:true,value:cmd=>{commands.push(cmd);return false;}});
+  await e['logs-tab'].fire('click');
+  assert.ok(e['logs-raw'].textContent.includes('module raw secret'));
+  e['logs-raw-tools'].open=true;
+  await e['logs-copy-raw'].fire('click');
+  e['logs-kind'].value='core'; await e['logs-kind'].fire('change');
+  // The kind switch folds the raw tools away.
+  assert.ok(!e['logs-raw-tools'].open,'the kind switch folds the raw tools');
+  await new Promise(resolve=>setTimeout(resolve,25));
+  // The new kind loaded successfully, so the view is "usable" again - but the
+  // stale operation must not paste the old text through the textarea path.
+  assert.ok(e['logs-raw'].textContent.includes('core raw secret'));
+  assert.equal(commands.length,0,'no textarea fallback for the stale copy');
+  assert.ok(e['logs-copy-raw'].classList.contains('copy-fail'));
+  // Leaving the page and backgrounding fold the raw tools as well.
+  e['logs-raw-tools'].open=true;
+  await e['overview-tab'].fire('click');
+  assert.ok(!e['logs-raw-tools'].open,'leaving the page folds the raw tools');
+  await e['logs-tab'].fire('click');
+  e['logs-raw-tools'].open=true;
+  Object.defineProperty(f.window.document,'hidden',{configurable:true,get:()=>true});
+  f.window.document.dispatchEvent(new f.window.Event('visibilitychange'));
+  assert.ok(!e['logs-raw-tools'].open,'backgrounding folds the raw tools');
 });
 
 test('rule mirror saves only its own settings and clears independently',async()=>{

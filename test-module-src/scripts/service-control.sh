@@ -2,6 +2,24 @@
 # WebUI start and restart share the locked build and launch path.
 . "${0%/*}/lifecycle.sh"
 [ "$#" = 1 ] || exit 2
+# Raw read-only log tail for debugging: only the fixed log names of the runtime
+# directory, byte-capped, never a symlink or directory. The byte cap can cut the
+# first line in half, so that one line is dropped instead of shown truncated;
+# control characters are stripped so they cannot corrupt the raw view. Empty or
+# missing files are skipped quietly.
+raw_tail() { # $1 = fixed log name, $2 = content byte cap
+    path=$R/$1.log
+    [ -f "$path" ] && [ ! -L "$path" ] || return 0
+    [ -s "$path" ] || return 0
+    printf '=== %s.log ===\n' "$1"
+    cap_cut=0
+    [ "$(wc -c < "$path")" -gt "$2" ] && cap_cut=1
+    # awk print appends a newline when the tail ends mid-line, so one byte of
+    # the cap is reserved for it by the callers to keep totals exact.
+    tail -c "$2" "$path" | /system/bin/awk -v skip="$cap_cut" '
+      NR == 1 && skip { next }
+      { gsub(/[[:cntrl:]]/, ""); print }'
+}
 case "$1" in
     logs)
         [ -d "$R" ] && [ ! -L "$R" ] || exit 1
@@ -120,6 +138,19 @@ case "$1" in
               END {for (i=1;i<=NR;i++) if (i in entries) {
                 k=entries[i]; if (last[k]==i) print src ".log · " latest[k] k (counts[k]>1 ? " ×" counts[k] : "")
               }}' | tail -100
+        done
+        exit 0 ;;
+    logs-raw-core)
+        [ -d "$R" ] && [ ! -L "$R" ] || exit 1
+        raw_tail core 65518  # 64 KiB total: 17-byte header, 1 byte for a final newline
+        exit 0 ;;
+    logs-raw-module)
+        [ -d "$R" ] && [ ! -L "$R" ] || exit 1
+        # The six service logs the sanitized view reads, each capped at 10 KiB
+        # of content (plus its header, plus the final newline): all six together
+        # stay well under the 64 KiB total.
+        for name in watcher build fallback-build default-build rule-prepare error; do
+            raw_tail "$name" 10239
         done
         exit 0 ;;
     state)

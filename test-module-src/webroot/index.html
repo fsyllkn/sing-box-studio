@@ -46,12 +46,23 @@
     <div id="message" class="notice" role="status" tabindex="0">正在读取策略…</div>
     <section id="logs-panel" class="card" aria-label="日志" hidden>
       <div class="group-notice"><p class="notice" role="status" id="logs-status" tabindex="0"></p><button type="button" data-help="help-logs" aria-label="日志说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
-      <h2 id="logs-events-heading">服务启动记录</h2>
-      <p class="notice" id="logs-events-note">✓ 成功 · ✕ 失败 · ⚠ 注意</p>
-      <pre id="logs-events"></pre>
-      <h2 id="logs-heading">错误与警告</h2>
-      <p class="notice" id="logs-note">最近 64 KiB 脱敏诊断，可能包含旧记录。</p>
-      <pre id="logs-errors"></pre>
+      <h2 id="logs-raw-heading">服务日志原文</h2>
+      <p class="notice warning" id="logs-raw-note">原文未经脱敏，可能含地址、账户等敏感信息；仅本机临时查看，离开或切后台即清除。详情见「日志说明」。</p>
+      <pre id="logs-raw"></pre>
+      <details id="logs-raw-tools" class="logs-fold">
+        <summary>原文操作（未脱敏 · 需确认）</summary>
+        <div class="logs-actions"><button id="logs-copy-raw" type="button">复制原文</button><button id="logs-export-raw" type="button">导出原文</button></div>
+      </details>
+      <details id="logs-summary" class="logs-fold" open>
+        <summary>脱敏摘要（可折叠）</summary>
+        <div class="logs-actions"><button id="logs-copy-summary" type="button">复制脱敏摘要</button><button id="logs-export-summary" type="button">导出脱敏摘要</button></div>
+        <h2 id="logs-events-heading">服务启动记录</h2>
+        <p class="notice" id="logs-events-note">✓ 成功 · ✕ 失败 · ⚠ 注意</p>
+        <pre id="logs-events"></pre>
+        <h2 id="logs-heading">错误与警告</h2>
+        <p class="notice" id="logs-note">最近 64 KiB 脱敏诊断，可能包含旧记录。</p>
+        <pre id="logs-errors"></pre>
+      </details>
     </section>
     <section id="overview-panel" class="card">
       <div class="ovs">
@@ -335,7 +346,13 @@
       </details>
       <details><summary>复制与排查</summary>
         <p>点击单条日志可复制该条的脱敏文本：仅写入剪贴板，不自动上传、不发起请求。分享前请再复查一遍——脱敏只覆盖已识别的敏感字段，不保证完全脱敏。</p>
+        <p>「复制脱敏摘要」「导出脱敏摘要」只包含当前类型已识别的启动记录与诊断：摘要会省略未识别的内容，没有可识别条目时不会改用原文；正在读取或上次读取失败时也不会分享旧内容。</p>
+        <p>注意：长按文字调出的系统选择与复制不受以上限制，可能选中原文中未脱敏的敏感内容，分享前请自行检查。</p>
         <p>连接信息是快照：需查看最新连接时，到「分组 → 运行诊断」展开并刷新连接快照。</p>
+      </details>
+      <details><summary>原文查看与导出</summary>
+        <p>进入日志页会自动读取当前类型的原文：服务视图为六个模块日志文件（每个约 10 KiB，合计约 60 KiB），内核日志视图为 core.log（最近 64 KiB），与摘要同时刷新。原文只在内存中显示，不保存、不上传；离开日志页或切到后台立即清除，返回后重新读取。</p>
+        <p>复制或导出原文前会弹窗说明具体风险，可取消；导出仅生成设备本地的 txt 文件，其中原文未脱敏，会一直保留在存储中直到手动删除。部分 WebView 不支持下载，若未弹出保存请改用复制；页面只在发起下载时提示，无法确认文件已保存。</p>
       </details>
     </details>
   </main>

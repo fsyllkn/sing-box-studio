@@ -221,6 +221,10 @@ input:checked[type=checkbox]::after { transform: translateX(18px); background: v
 main .savebar { bottom: var(--dock-space); padding-bottom: 12px; }
 #apps-panel .savebar { position: static; }
 .savebar button { padding: 0 16px; }
+/* The rules save names its running phase (检查中…/保存中…) and waits with a
+   native disabled + aria-busy pair; the wait cursor mirrors the service
+   switch so the busy state stays readable in both themes. */
+#rules-save[aria-busy=true] { cursor: wait; }
 .savebar .primary { background: var(--accent); color: var(--on); flex: none; min-width: 112px; }
 .primary:disabled, .primary:active:not(:disabled) { background: var(--tint); color: var(--accent); opacity: 1; }
 #count { font-size: 14px; font-weight: 600; }
@@ -462,6 +466,17 @@ dialog::backdrop { background: #041c1ba3; }
 #logs-panel { min-width: 0; contain: inline-size; }
 #logs-status { min-height: 1.5em; }
 #logs-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; height: clamp(120px, 32svh, 360px); overflow: auto; font: 13px/1.8 monospace; user-select: text; color: var(--sub); }
+/* Raw on-device log text: plain textContent only (no copyable spans), long
+   lines wrap and the block scrolls within a taller cap than the summary. */
+#logs-panel #logs-raw { height: clamp(160px, 36svh, 420px); color: var(--ink); }
+/* The sanitized summary stays available but folds away below the raw view. */
+#logs-summary { margin-top: 10px; }
+#logs-summary summary, #logs-raw-tools summary { font-weight: 600; color: var(--accent); }
+#logs-raw-tools { margin: 6px 0 2px; }
+/* Compact share buttons: summary pair rides open with the fold; the raw pair
+   stays behind its own collapsed, confirmation-gated tools fold. */
+#logs-panel .logs-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
+#logs-panel .logs-actions button { font-size: 12px; padding: 4px 10px; }
 /* Per-line severity colors, shared by both views and both color schemes. */
 #logs-panel pre .log-ok { color: var(--accent); }
 #logs-panel pre .log-bad { color: var(--danger); }

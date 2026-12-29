@@ -211,6 +211,7 @@
     $('logs-heading').textContent=coreView?'内核错误与警告':'错误与警告';
     $('logs-note').textContent=coreView?'核心日志最近 64 KiB 的脱敏摘要，关闭或另存时可能不全。'
       :'最近 64 KiB 脱敏诊断，可能包含旧记录。';
+    $('logs-raw-heading').textContent=coreView?'内核日志原文':'服务日志原文';
     if (!logData) return;
     const {history,errors,kernel,counts,latest,time}=logData;
     paintLog($('logs-events'),history,'暂无启动记录 · 在总览开启或重启服务后，这里按时间列出每次尝试与回退。');
@@ -221,11 +222,50 @@
       ?`已载入内核记录 ${counts.kernel} 条 · 更新于 ${time}`
       :`最新在前 · 启动 ${counts.events} 条 · 诊断 ${counts.errors} 条 · 最近记录 ${latest||'—'} · 更新于 ${time}`;
   }
-  $('logs-kind').onchange=renderLogs;
+  $('logs-kind').onchange=()=>{ renderLogs(); $('logs-raw-tools').open=false; loadRawLogs(); };
+  // On-device raw log view (log plan A): read-only, never desensitized. The
+  // raw text is rendered only via textContent in a wrapping, height-capped
+  // pre that is deliberately not copyable, never stored and never sent
+  // anywhere. A request token invalidates on kind switch, page leave and
+  // backgrounding, so a late reply can never backfill a cleared view. Only
+  // the currently visible successful text can ever be shared, and raw
+  // sharing always goes through an explicit risk confirmation.
+  let rawToken=0, rawText='';
+  function clearRawLogs() {
+    rawToken++;
+    rawText='';
+    $('logs-raw').textContent='';
+    $('logs-raw-tools').open=false;
+  }
+  function rawUsable() {
+    return !!(rawText && page==='logs' && !document.hidden);
+  }
+  async function loadRawLogs() {
+    if (page!=='logs' || document.hidden) return;
+    const token=++rawToken, coreView=$('logs-kind').value==='core';
+    rawText='';
+    $('logs-raw').textContent='正在读取原文…';
+    try {
+      const text=await serviceRpc(coreView?'logs-raw-core':'logs-raw-module');
+      if (token!==rawToken) return;
+      rawText=text;
+      $('logs-raw').textContent=text||'暂无日志原文 · 核心未运行或日志已另存时可能为空。';
+    } catch (_) {
+      if (token!==rawToken) return;
+      rawText='';
+      $('logs-raw').textContent='原文读取失败，请刷新重试；下方脱敏摘要不受影响。';
+    }
+  }
+  // True only while the sanitized entries on screen come from a read that
+  // finished successfully: while a read is running or the last one failed,
+  // stale or placeholder text must never be shared.
+  let logsReady=false;
   async function showLogs() {
     if ($('logs-refresh').disabled) return;
     $('logs-refresh').disabled=true;
+    logsReady=false;
     $('logs-status').textContent='正在读取日志…';
+    loadRawLogs();
     try {
       const history=[], errors=[], kernel=[];
       for (const line of (await serviceRpc('logs')).trim().split('\n')) {
@@ -266,11 +306,84 @@
         return span;
       }),errors,kernel,counts:{events:history.length,errors:errors.length,kernel:kernel.length},
         latest:history[0]?.stamp,time:new Date().toLocaleTimeString()};
+      logsReady=true;
       renderLogs();
     } catch (_) { $('logs-status').textContent='日志读取失败，请刷新重试。'; }
     finally { $('logs-refresh').disabled=false; }
   }
   $('logs-refresh').onclick=showLogs;
+  // Summary and raw sharing (log plan A step 3). The summary buttons share
+  // only recognized, already desensitized entries of the current kind - never
+  // the raw text and never stale data from a read that is running or failed.
+  function summaryText() {
+    if (!logsReady || !logData) return '';
+    const coreView=$('logs-kind').value==='core';
+    const {history,errors,kernel}=logData;
+    const lines=[];
+    if (!coreView && history.length) lines.push('【服务启动记录】',...history.map(s=>s.textContent));
+    const diags=coreView?kernel:errors;
+    if (diags.length) lines.push(coreView?'【内核错误与警告】':'【错误与警告】',...diags.map(s=>s.textContent));
+    return lines.join('\n');
+  }
+  function summaryRefused() {
+    $('logs-status').textContent=logsReady?'当前类型没有可复制的脱敏摘要，也不会改用原文。'
+      :'日志尚未就绪或上次读取失败，暂不提供摘要，请刷新后重试。';
+  }
+  // A local txt download. The page only reports that the download was
+  // started - a WebView may not support downloads at all and nothing here
+  // can confirm the file was actually saved.
+  function exportText(text, base) {
+    let url='';
+    try {
+      const stamp=new Date(), pad=n=>String(n).padStart(2,'0');
+      const name=`${base}-${stamp.getFullYear()}${pad(stamp.getMonth()+1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}${pad(stamp.getSeconds())}.txt`;
+      const blob=new Blob(['\ufeff'+text],{type:'text/plain;charset=utf-8'});
+      url=URL.createObjectURL(blob);
+      const a=document.createElement('a');
+      a.href=url; a.download=name;
+      document.body.append(a); a.click(); a.remove();
+    } catch (_) {
+      try { if (url) URL.revokeObjectURL(url); } catch (_) {}
+      return false;
+    }
+    setTimeout(()=>{ try { URL.revokeObjectURL(url); } catch (_) {} },0);
+    return true;
+  }
+  $('logs-copy-summary').onclick=async()=>{
+    const text=summaryText();
+    if (!text) { summaryRefused(); return; }
+    await copyText($('logs-copy-summary'),text);
+  };
+  $('logs-export-summary').onclick=()=>{
+    const text=summaryText();
+    if (!text) { summaryRefused(); return; }
+    $('logs-status').textContent=exportText(text,'singbox-logs-summary')
+      ? '已发起摘要导出（本地 txt）；若未弹出保存，请改用「复制脱敏摘要」。'
+      : '导出不可用，可能浏览器不支持下载，请改用「复制脱敏摘要」。';
+  };
+  const rawCopyRisk='日志原文未经脱敏，可能包含服务器地址、账户、密钥等敏感信息。确定要复制原文吗？';
+  const rawExportRisk='导出的 txt 文件会保留未脱敏的敏感信息（地址、账户、密钥等），并一直留在设备存储中，直到你手动删除。确定要导出吗？';
+  const rawRefused='原文暂不可用（可能正在读取、读取失败或已切换类型），请刷新后重试。';
+  $('logs-copy-raw').onclick=async()=>{
+    if (!rawUsable()) { $('logs-status').textContent=rawRefused; return; }
+    // Bind the operation to the load that produced this text: after the
+    // confirmation and again before the async fallback, the same token must
+    // still be current. A kind switch that has loaded new text must never
+    // let the old text reach the clipboard or a download.
+    const token=rawToken, stillCurrent=()=>rawToken===token && rawUsable();
+    if (!confirm(rawCopyRisk)) return;
+    if (!stillCurrent()) { $('logs-status').textContent=rawRefused; return; }
+    await copyText($('logs-copy-raw'),rawText,stillCurrent);
+  };
+  $('logs-export-raw').onclick=()=>{
+    if (!rawUsable()) { $('logs-status').textContent=rawRefused; return; }
+    const token=rawToken, stillCurrent=()=>rawToken===token && rawUsable();
+    if (!confirm(rawExportRisk)) return;
+    if (!stillCurrent()) { $('logs-status').textContent=rawRefused; return; }
+    $('logs-status').textContent=exportText(rawText,'singbox-logs-raw')
+      ? '已发起原文导出（本地 txt，未脱敏）：请妥善保管文件；若未弹出保存，请改用「复制原文」。'
+      : '原文导出不可用，可能浏览器不支持下载，请改用「复制原文」。';
+  };
   // One-tap copy: the top status notices and every rendered log entry copy
   // exactly the desensitized text already on screen - no request, no
   // storage. Long-press text selection and keyboard focus stay available,
@@ -285,14 +398,19 @@
     clearTimeout(copyTimers.get(el));
     copyTimers.set(el,setTimeout(() => { el.classList.remove('copy-ok','copy-fail'); copyTimers.delete(el); },1600));
   }
-  async function copyText(el) {
-    const text=el.textContent;
+  // text lets button handlers share assembled text (the summary) or the
+  // captured raw string; guard, when given, is re-checked after an async
+  // clipboard failure - if it no longer passes (the user left the page or
+  // backgrounded), the textarea fallback must not paste the text.
+  async function copyText(el, text, guard) {
+    if (text===undefined) text=el.textContent;
     if (!text.trim()) return;
     let ok=false;
     if (navigator.clipboard && typeof navigator.clipboard.writeText==='function') {
       try { await navigator.clipboard.writeText(text); ok=true; }
       catch (_) { ok=false; }
     }
+    if (!ok && guard && !guard()) { copyFlash(el,false); return; }
     if (!ok) {
       // WebViews without the async clipboard API (or without the grant):
       // copy through a temporary off-screen textarea, then clean it up and
@@ -767,6 +885,14 @@
     if (busy || home.busy || scope !== page || !revision || (op === 'save' && !pageDirty(scope))) return;
     if ($('target').value !== loadedTarget) { message('配置目标已改变，请重新读取。', true); return; }
     const title = titles[scope];
+    // The rules save stays visibly busy through the whole check + write:
+    // the label names the running phase, native disabled plus aria-busy
+    // state the wait for assistive tech, and the finally block restores
+    // the label and re-derives disabled from the surviving draft, so a
+    // repeat tap mid-flight can never queue a second request.
+    const button = scope === 'rules' && op === 'save' ? $('rules-save') : null;
+    const label = button?.textContent;
+    if (button) { button.disabled = true; button.setAttribute('aria-busy','true'); button.textContent = '检查中…'; }
     setBusy(true); message(op === 'preview' ? '正在读取本地节点名称…' : `正在检查${title}…`);
     try {
       const request = {revision, policy:studio.candidate(sections[scope])};
@@ -780,10 +906,14 @@
       const note = (report.warning ? '候选配置通过检查，但有来源或回退警告。' : (off ? '候选配置' : title)+'通过核心检查。') + off;
       if (op === 'check' || (report.warning && !confirm(note+'仍要保存？'))) { message(note+'未写入配置。'); return; }
       message('检查通过，正在保存…');
+      if (button) button.textContent = '保存中…';
       install(JSON.parse(await rpc('save',loadedTarget,request)),scope);
       message(`${title}已保存 · 待应用，请在总览启动或重启核心。` + off + (dirty() || home.dirty ? '其他页草稿已保留。' : ''));
     } catch (error) { message(error.message, true); }
-    finally { setBusy(false); }
+    finally {
+      if (button) { button.textContent = label; button.removeAttribute('aria-busy'); }
+      setBusy(false);
+    }
   }
   $('reload').addEventListener('click', () => load(true));
   $('target').addEventListener('change', () => load());
@@ -831,6 +961,13 @@
   window.addEventListener('resize', schedulePaint);
   window.addEventListener('pageshow', event => { if (event.persisted && !switching) showStatus(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && page === 'overview' && !switching) showStatus(); });
+  // Backgrounding must drop the raw text (it is for on-screen debugging only);
+  // coming back to the foreground while the logs page is open re-reads it.
+  document.addEventListener('visibilitychange', () => {
+    if (page !== 'logs') return;
+    if (document.hidden) clearRawLogs();
+    else loadRawLogs();
+  });
   for (const [id, value] of [['select-visible', true], ['clear-visible', false]]) {
     $(id).addEventListener('click', () => {
       if (busy || !revision) return;
@@ -956,6 +1093,7 @@
       $('target').parentElement.hidden = $('reload').hidden = page === 'logs';
       $('logs-title').hidden = $('logs-refresh').hidden = page !== 'logs';
       if (page === 'logs') showLogs();
+      else clearRawLogs();
       if (page === 'overview' && !switching) { showStatus(); loadShared(); }
       if (revision || paused(page)) message('');
       if (page==='subscriptions') { subs.open(); if (!switching) showStatus(); }
