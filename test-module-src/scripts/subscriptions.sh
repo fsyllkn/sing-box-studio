@@ -229,6 +229,10 @@ if [ "$op" = fragment ]; then
     [ ! -L "$dst" ] && { [ ! -e "$dst" ] || [ -f "$dst" ]; } || exit 1
     "$YQ" ea -p=json -o=json -e '([.] | length == 1) and (kind == "seq" or kind == "map")' "$part" >/dev/null 2>&1 || die '散装 JSON 格式错误。'
     SH_SINGBOX_BASE="$BASE" SH_FRAGMENT_FILE="$name" SH_FRAGMENT_PATH="$part" SH_POLICY_LOCKED=1 SH_BUILD_DRY_RUN=1 /system/bin/timeout -s KILL 25 /system/bin/sh "$MOD/scripts/build-yq.sh" > "$work/check" 2>&1 || die '散装配置与当前模板或来源校验失败，原文件未变。'
+    if grep -Fxq 'WARNING: setup mode; configure fallback nodes first' "$work/check" &&
+       grep -Fxq 'Candidate checked; dry run, runtime/config.json unchanged; provider source: setup' "$work/check"; then
+        die '当前没有可用节点来源，请先添加订阅或导入本地节点，再导入散件。原文件未变。'
+    fi
     if grep -q '^WARNING:' "$work/check"; then die '构建需要回退或存在警告，未覆盖散装文件。'; fi
     mkdir -p "${dst%/*}"
     chmod 600 "$part"

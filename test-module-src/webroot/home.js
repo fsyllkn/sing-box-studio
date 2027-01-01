@@ -1,6 +1,8 @@
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
+  const panel = $('home-panel');
+  const active = () => !panel.hidden && !panel.inert && !window.policyBusy;
   const quote = window.TestWhitelist.shellQuote;
   let revision = '', routes = [], outbounds = [], busy = false, dirty = false, serial = 0, loadedTarget = '';
   let groupSources = new Map();
@@ -18,25 +20,30 @@
     return {start, end:start + size};
   }
   function validate() {
-    const seen = [], encoder = new TextEncoder();
+    const seen = [];
     let first = '';
+    // home 总开关门控目录：后端仅在 settings.enabled 时拒绝失效出站，
+    // 总开关关闭时不传目录，纯函数字段校验全部委托 StudioHomeRoutes。
+    const catalog = $('home-enabled').checked ? outbounds : null;
     routes.forEach((r, i) => {
+      // 页面原语义是后赋值覆盖、每条路由只显示一个 error，且网段循环在
+      // 首个非法网段处 break：模块按判定顺序收集全部错误，故数组含
+      // 「无效 IPv4 网段」开头的错误时显示该首条无效错误，否则取最后
+      // 一条 message。
+      const messages = window.StudioHomeRoutes.validate(r, catalog);
       let error = '', hint = '';
-      if (!r.name.trim() || r.name.length > 80) error = '请填写 1–80 字的名称';
-      if (!r.ip_cidr.length) {
-        if (r.enabled) error = '请填写目标网段或关闭此路由';
-        else hint = '草稿 · 填写网段后可启用';
-      }
-      if (r.enabled && $('home-enabled').checked && !r.sources && !outbounds.includes(r.outbound)) error = '分组已失效，请重新选择或关闭';
-      if (r.direct_wifi_ssid.some(s => encoder.encode(s).length > 32)) error = 'Wi-Fi 名称超过 32 字节';
-      if (new Set(r.direct_wifi_ssid).size !== r.direct_wifi_ssid.length) error = 'Wi-Fi 名称重复';
-      if (r.ip_cidr.length > 64 || r.direct_wifi_ssid.length > 32) error = '每条最多 64 个网段、32 个 Wi-Fi';
+      const invalid = messages.find(message => message.startsWith('无效 IPv4 网段'));
+      if (invalid) error = invalid;
+      else if (messages.length) error = messages[messages.length - 1];
+      if (!r.ip_cidr.length && !r.enabled) hint = '草稿 · 填写网段后可启用';
+      // 跨路由的网段覆盖提示是页面级 seen 数组（模块一次只看一条路由），
+      // 循环同样在首个非法网段处停止，与原字段校验一致。
       for (const cidr of r.ip_cidr) {
         const n = network(cidr);
-        if (!n) { error = `无效 IPv4 网段：${cidr}`; break; }
+        if (!n) break;
         if (!r.enabled) continue;
         const earlier = seen.find(p => p.start <= n.start && p.end >= n.end);
-        if (seen.some(p => p.start === n.start && p.end === n.end)) error = `网段重复：${cidr}`;
+        if (!invalid && seen.some(p => p.start === n.start && p.end === n.end)) error = `网段重复：${cidr}`;
         else if (earlier) hint = `${cidr} 已被路由 ${earlier.index} 覆盖，优先匹配时请上移`;
         seen.push({...n, index:i+1});
       }
@@ -47,13 +54,13 @@
     return first;
   }
   const note = (text, error = false) => { $('home-message').textContent = text; $('home-message').className = error ? 'notice error' : 'notice'; };
-  function exec(op, request) {
+  function exec(op, request, target = $('home-target').value) {
     // Version guard: a confirmed WebUI/module mismatch blocks the write;
     // read and check (校验) keep working.
     if (op === 'save') window.__studioGuardConfigWrite?.('保存回家路由');
     return new Promise((resolve, reject) => {
       if (!window.ksu || typeof window.ksu.exec !== 'function') return reject(new Error('请从管理器 WebUI 入口打开，普通浏览器不能编辑。'));
-      const args = ['/data/adb/modules/A_sh_singbox_copy_test/scripts/home-settings.sh', op, $('home-target').value];
+      const args = ['/data/adb/modules/A_sh_singbox_copy_test/scripts/home-settings.sh', op, target];
       if (request) {
         const bytes = new TextEncoder().encode(JSON.stringify(request));
         const encoded = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
@@ -85,10 +92,7 @@
     $('home-reload').disabled = value;
     $('home-target').disabled = value;
     $('target').disabled = $('reload').disabled = value || window.policyBusy === true;
-    // A re-read (revision already held) locks the tabs: navigating mid-read would
-    // expose groups with unknown Home references. The initial lazy load keeps the
-    // tabs usable because "not loaded yet" is the accurate, fail-closed state.
-    for (const id of ['overview','apps','rules','groups','subscriptions','logs']) $(id+'-tab').disabled = (value && (!reading || !!revision)) || window.policyBusy === true;
+    window.testHome.onNavigationChange?.();
     $('home-enabled').disabled = value || !revision;
     $('home-add').disabled = value || !revision;
     $('home-check').disabled = value || !revision;
@@ -170,11 +174,12 @@
     ++catalogGeneration;
     controls(true,true); note('读取回家路由设置……');
     try {
-      const state = await exec('read');
+      const target = $('home-target').value;
+      const state = await exec('read', undefined, target);
       if (!/^[0-9a-f]{64}$/.test(state.revision) || state.settings.version !== 2 || !Array.isArray(state.settings.routes) || !Array.isArray(state.outbounds)) throw new Error('设置格式不支持');
       revision = state.revision; routes = state.settings.routes; outbounds = state.outbounds;
       groupSources = new Map((state.groupSources || []).map(group => [group.tag, group.sources]));
-      loadedTarget = $('home-target').value;
+      loadedTarget = target;
       $('home-enabled').checked = state.settings.enabled; baseline = JSON.stringify(settings()); render();
       note('连接指定 Wi-Fi 时直连目标网段，其他时候走所选分组。分组零匹配时按 Compatible 兼容直连，可能直接访问当前网络同地址设备，请检查分组来源与筛选。');
     } catch (error) { revision = ''; dirty = false; routes = []; $('home-enabled').checked = false; render(); note(error.message, true); }
@@ -196,32 +201,47 @@
     } catch (_) { /* keep the previous catalogs */ }
   }
   async function submit(op) {
-    if (busy || window.policyBusy || $('rules-panel').hidden || !revision || (op === 'save' && !dirty)) return;
-    if ($('home-target').value !== loadedTarget) { note('目标已变更，请重新读取。', true); return; }
+    if (busy || !active() || !revision || (op === 'save' && !dirty)) return;
+    const target = loadedTarget;
+    const sameTarget = () => loadedTarget === target && $('home-target').value === target && $('target').value === target;
+    if (!sameTarget()) { note('目标已变更，请重新读取。', true); return; }
     const error = validate();
     if (error) { note(error, true); return; }
     controls(true); note('正在检查回家路由…');
     try {
       const request = {revision, settings:settings()};
-      const report = await exec('check', request);
+      const report = await exec('check', request, target);
       if (typeof report.warning !== 'boolean') throw Error('未收到路由检查结果');
       const result = report.warning ? '路由检查通过，但有来源或回退警告。' : '回家路由通过核心检查。';
-      if (op === 'check' || (report.warning && !confirm(result+'仍要保存？'))) { note(result+'未写入配置。'); return; }
+      if (op === 'check') { note(result+'未写入配置。'); return; }
+      function canSave() {
+        if (active() && sameTarget() && revision === request.revision) return true;
+        note('页面状态或编辑模板已变化，未写入配置。请核对模板后重试。', true);
+        return false;
+      }
+      if (!canSave()) return;
+      if (report.warning) {
+        if (!confirm(result+'仍要保存？')) { note(result+'未写入配置。'); return; }
+        if (!canSave()) return;
+      }
       note('检查通过，正在保存路由…');
-      const state = await exec('save', request);
+      const state = await exec('save', request, target);
       if (!/^[0-9a-f]{64}$/.test(state.revision)) throw new Error('保存结果不完整，请重新读取');
       revision = state.revision; routes = state.settings.routes; baseline = JSON.stringify(settings()); render();
       note('回家路由已保存 · 待应用，请在总览启动或重启核心。');
     } catch (error) { note(error.message, true); }
     finally { controls(false); }
   }
-  $('home-reload').addEventListener('click', load);
+  $('home-reload').addEventListener('click', () => active() && load());
   window.testHome = {
     references(outbound) {
       if (!revision || reading) return null;
       // Match the backend guard: only enabled routes of an enabled Home count,
-      // both in the draft and in the still-saved baseline.
-      const matching = (list, on) => on ? list.filter(r => !r.sources && r.enabled && r.outbound === outbound).map(r => r.name || '未命名路由') : [];
+      // both in the draft and in the still-saved baseline. The per-route
+      // reference list comes from StudioHomeRoutes; generated routes (truthy
+      // sources) reference their source tags there, so the page keeps its
+      // own !sources gate for the outbound matching.
+      const matching = (list, on) => on ? list.filter(r => !r.sources && window.StudioHomeRoutes.references(r).includes(outbound)).map(r => r.name || '未命名路由') : [];
       const names = matching(routes, $('home-enabled').checked);
       if (dirty) {
         const saved = JSON.parse(baseline);
@@ -234,6 +254,9 @@
       return names;
     },
     get dirty() { return dirty; }, get busy() { return busy; }, get reading() { return reading; },
+    // Re-reading a known revision locks navigation until group references settle.
+    // A first read can keep navigation usable since unknown references fail closed.
+    get navigationLocked() { return busy && (!reading || !!revision); },
     reset(target) {
       ++catalogGeneration;
       $('home-target').value = target;
@@ -263,7 +286,7 @@
     changed(); render();
   });
   window.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
-  $('rules-tab').addEventListener('click', () => {
-    if (!revision && !busy) return load();
+  panel.addEventListener('studio:enter', () => {
+    if (active() && !revision && !busy) return load();
   });
 })();

@@ -32,6 +32,11 @@ upgrade_preflight() {
     fi
     exec 7<"$base"
     /system/bin/flock -n 0 <&7 || fail 'A configuration edit is in progress.'
+    # Refuse unfinished core switches while holding the base lock, before
+    # creating the installation journal (the request to stop the service).
+    for item in "$rt/.core-txn" "$rt/.core-txn-staging" "$rt/.core-txn-cleanup"; do
+        [ ! -e "$item" ] && [ ! -L "$item" ] || fail 'Unfinished core switch; recover it before upgrading.'
+    done
     check_edits
     for record in "$rt/watcher.lock/pid" "$rt/core.pid"; do
         [ -e "$record" ] || continue

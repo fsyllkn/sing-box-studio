@@ -6,10 +6,11 @@
 # Complete profiles are standalone JSON, not provider lists or empty defaults.
 check_complete() (
     [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] && [ "$(stat -c %s "$1")" -le 4194304 ] || exit 1
-    "$YQ" ea -p=json -o=json -e '([.] | length == 1) and kind == "map" and
-      ([(.. | select(kind == "map")) | ((keys | length) == (keys | unique | length))] | all) and
-      (.inbounds | kind == "seq" and length > 0) and
-      ([.outbounds[]?, .endpoints[]?] | length > 0)' "$1" >/dev/null 2>&1 || exit 1
+    "$YQ" ea -p=json -o=json -e '[.] | length == 1' "$1" >/dev/null 2>&1 || exit 1
+    "$YQ" ea -p=json -o=json -e '[([.] | length == 1), (kind == "map"),
+      ([(.. | select(kind == "map")) | ((keys | length) == (keys | unique | length))] | all),
+      (has("inbounds")), (.inbounds | kind == "seq"), (.inbounds | length > 0),
+      ([.outbounds[]?, .endpoints[]?] | length > 0)] | all' "$1" >/dev/null 2>&1 || exit 1
     cd "$BASE" || exit 1
     /system/bin/timeout -s KILL 8 "$SB" check -c "$1" >/dev/null 2>&1
 )

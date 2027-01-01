@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -116,9 +117,37 @@ class NetworkPolicy(unittest.TestCase):
     def own_dns(cls, rules):
         """DNS rules from the network layer only: the dns-trial layer
         (release behaviour) also tags every whitelisted app onto dns-fakeip,
-        either with a rule_set or with the whole include-packages list."""
+        either with a rule_set or with the whole include-packages list.
+        Scoped ads rejects are not FakeIP/HTTPS/DoH forcing rules."""
         return [r for r in cls.own(rules)
-                if sorted(r['package_name']) != sorted(MANAGED)]
+                if r.get('action') != 'reject' and sorted(r['package_name']) != sorted(MANAGED)]
+
+    def test_policy_origin_marker(self):
+        marker = self.base / 'runtime/.policy-origin'
+        runtime = self.base / 'runtime/config.json'
+        rule = {'id': 'r1', 'name': '指定应用', 'enabled': True, 'priority': 'high',
+                'type': 'package_name', 'values': ['org.example.app'],
+                'target': {'kind': 'builtin', 'tag': 'direct'}}
+        apps = [{'package': 'org.example.app', 'mode': 'override',
+                 'target': {'kind': 'builtin', 'tag': 'direct'}}]
+        for name, policy, expected in (
+            ('empty', EMPTY, 'builtin'),
+            ('disabled-policy', dict(EMPTY, enabled=False, groups=[GROUP], rules=[rule]), 'builtin'),
+            ('disabled-entries', dict(EMPTY, groups=[dict(GROUP, enabled=False)],
+                                      rules=[dict(rule, enabled=False)]), 'builtin'),
+            ('apps-only', dict(EMPTY, apps=apps), 'builtin'),
+            ('enabled-group', dict(EMPTY, groups=[GROUP]), 'user'),
+            ('enabled-rule', dict(EMPTY, rules=[rule]), 'user'),
+        ):
+            with self.subTest(case=name):
+                self.build(policy)
+                digest = hashlib.sha256(runtime.read_bytes()).hexdigest()
+                self.assertEqual(marker.read_bytes(), f'{expected} {digest}\n'.encode())
+        before_marker, before_config = marker.read_bytes(), runtime.read_bytes()
+        self.env['SH_BUILD_DRY_RUN'] = '1'
+        self.build(EMPTY)
+        self.assertEqual(marker.read_bytes(), before_marker)
+        self.assertEqual(runtime.read_bytes(), before_config)
 
     def test_validator_matrix(self):
         app_custom = {'package': 'org.example.app', 'mode': 'override', 'target': {'kind': 'custom', 'id': 'g1'}}
@@ -208,8 +237,10 @@ class NetworkPolicy(unittest.TestCase):
         self.assertNotIn('org.example.direct', json.dumps(managed))
         self.assertNotIn('org.example.follow', json.dumps(managed))
         # The stock rules keep their shape and order around the insertion.
-        self.assertEqual([r.get('clash_mode') for r in rules[:2]], ['direct', 'global'])
-        self.assertEqual(rules[2], {'rule_set': ['ads'], 'action': 'reject'})
+        self.assertEqual(rules[0], {'rule_set': ['ads'], 'action': 'reject',
+                                    'package_name': ['org.example.app', 'org.example.more']})
+        self.assertEqual([r.get('clash_mode') for r in rules[7:9]], ['direct', 'global'])
+        self.assertEqual(rules[9], {'rule_set': ['ads'], 'action': 'reject'})
         self.assertEqual(rules[-2], {'query_type': ['HTTPS', 'SVCB'], 'action': 'predefined', 'rcode': 'NOERROR'})
         # The stock final fakeip rule survives, with the trial layer's
         # whitelisted-app tags on top (release behaviour).
@@ -217,6 +248,46 @@ class NetworkPolicy(unittest.TestCase):
                          {'query_type': ['A', 'AAAA'], 'action': 'route', 'server': 'dns-fakeip'})
         # Plain whitelist targets stay untouched, and no new outbound exists.
         self.assertEqual(config['route']['rules'][0]['action'], 'sniff')
+
+    def test_group_filter_zero_match_preserves_native_compatible_configuration(self):
+        # Configuration-only regression with the existing stub core: this
+        # does not exercise the core's runtime Compatible resolution.
+        for keyword, expected_match in (('T', True), ('NO-SUCH-NODE-987654', False)):
+            with self.subTest(matches=expected_match):
+                group = dict(GROUP, filter=dict(GROUP['filter'], include=[keyword]))
+                policy = dict(EMPTY, groups=[group], apps=[
+                    {'package': 'org.example.app', 'mode': 'override',
+                     'target': {'kind': 'custom', 'id': 'g1'}}])
+                plain = self.build(policy, label='plain')
+                config = self.build(policy)
+                selectors = [o for o in config['outbounds'] if o.get('tag') == GROUP['name']]
+                self.assertEqual(len(selectors), 1)
+                selector = selectors[0]
+                self.assertEqual(selector['type'], 'selector')
+                self.assertEqual(selector['providers'], ['only-local'])
+                self.assertIsInstance(selector['include'], str)
+                self.assertEqual(re.search(selector['include'], 'only-local/TEST-NODE') is not None,
+                                 expected_match)
+                self.assertNotIn('outbounds', selector)
+                self.assertNotIn('default', selector)
+                self.assertEqual(config['outbounds'], plain['outbounds'])
+                self.assertFalse(any(o.get('type') == 'block' for o in config['outbounds']))
+                self.assertFalse(any('compatible' in str(o.get('tag', '')).lower()
+                                     or str(o.get('type', '')).lower() == 'compatible'
+                                     for o in config['outbounds']))
+                dns = self.own_dns(config['dns']['rules'])
+                self.assertTrue(any(r.get('package_name') == ['org.example.app']
+                                    and r.get('server') == 'dns-fakeip'
+                                    and r.get('query_type') == ['A', 'AAAA'] for r in dns))
+                self.assertTrue(any(r.get('package_name') == ['org.example.app']
+                                    and r.get('server') == 'dns-app-组一' for r in dns))
+                self.assertTrue(any(s.get('tag') == 'dns-app-组一' and s.get('detour') == '组一'
+                                    for s in config['dns']['servers']))
+                routes = config['route']['rules']
+                forced_at = next(i for i, r in enumerate(routes)
+                                 if r.get('package_name') == ['org.example.app']
+                                 and r.get('action') == 'route' and r.get('outbound') == '组一')
+                self.assertLess(forced_at, next(i for i, r in enumerate(routes) if 'clash_mode' in r))
 
     def test_package_name_rules_force_groups_and_merge_multi_package(self):
         # Real policy.rules "指定 App" entries with empty apps: the group
@@ -237,11 +308,61 @@ class NetworkPolicy(unittest.TestCase):
             ('dns-app-🚀proxy', (), None, ('org.example.app', 'org.example.more'))])
         self.assertEqual([s['tag'] for s in config['dns']['servers'] if s['tag'].startswith('dns-app-')],
                          ['dns-app-🚀proxy'])
-        # The network layer adds no route rule of its own: the only package
-        # route is the policy pipeline's own rule, untouched.
+        # A priority copy precedes modes; the original package rule survives.
         self.assertEqual(self.own(config['route']['rules']), [
             {'package_name': ['org.example.app', 'org.example.more'],
-             'action': 'route', 'outbound': '🚀proxy'}])
+             'action': 'route', 'outbound': '🚀proxy'}] * 2)
+
+    def test_forced_apps_precede_all_modes_without_changing_other_apps(self):
+        # A mixed original rule must survive intact: the earlier direct hit
+        # excludes just that package from forcing, not the whole mixed rule.
+        policy = dict(EMPTY, groups=[GROUP], rules=[
+            {'id': 'direct-first', 'name': '直连优先', 'enabled': True, 'priority': 'high',
+             'type': 'package_name', 'values': ['org.example.direct'],
+             'target': {'kind': 'builtin', 'tag': 'direct'}},
+            {'id': 'mixed', 'name': '混合应用', 'enabled': True, 'priority': 'high',
+             'type': 'package_name', 'values': ['org.example.app', 'org.example.direct'],
+             'target': {'kind': 'custom', 'id': 'g1'}}], apps=[
+            {'package': 'org.example.follow', 'mode': 'follow'}])
+        plain = self.build(policy, label='plain')
+        config = self.build(policy)
+        # Exact outbound equality covers selector members, defaults and the
+        # absence of any newly invented block/group outbound.
+        self.assertEqual(config['outbounds'], plain['outbounds'])
+        self.assertFalse(any(o.get('type') == 'block' for o in config['outbounds']))
+        dns = config['dns']['rules']
+        forced_dns = self.own_dns(dns)
+        self.assertEqual(dns[0], {'rule_set': ['ads'], 'action': 'reject',
+                                  'package_name': ['org.example.app']})
+        self.assertEqual(dns[1:4], forced_dns)
+        self.assertEqual(dns[4:], plain['dns']['rules'])
+        routes = config['route']['rules']
+        at = next(i for i, r in enumerate(plain['route']['rules'])
+                  if 'clash_mode' in r or (r.get('ip_is_private') and r.get('outbound') == 'direct'))
+        self.assertEqual(routes[:at], plain['route']['rules'][:at])
+        self.assertEqual(routes[at], {'package_name': ['org.example.app'],
+                                      'action': 'route', 'outbound': '组一'})
+        self.assertEqual(routes[at + 1:], plain['route']['rules'][at:])
+        self.assertTrue(any(r.get('package_name') == ['org.example.app', 'org.example.direct']
+                            for r in routes[at + 1:]))
+        for mode in ('rule', 'direct', 'global'):
+            with self.subTest(mode=mode):
+                # Structural first-hit checks: mode-independent scoped rules
+                # are before any mode branch, and none match ordinary apps.
+                for r in forced_dns:
+                    self.assertNotIn('clash_mode', r)
+                    self.assertEqual(r['package_name'], ['org.example.app'])
+                    self.assertLess(dns.index(r), next(i for i, x in enumerate(dns) if 'clash_mode' in x))
+                self.assertNotIn('clash_mode', routes[at])
+                self.assertLess(at, next(i for i, r in enumerate(routes) if 'clash_mode' in r))
+                for package in ('org.example.direct', 'org.example.follow', 'org.example.lan'):
+                    self.assertTrue(all(package not in r['package_name'] for r in dns[:4]))
+                    self.assertNotIn(package, routes[at]['package_name'])
+                # All original mode branches remain available to ordinary
+                # apps, with their exact predicates, actions and order.
+                for section in ('dns', 'route'):
+                    self.assertEqual([r for r in config[section]['rules'] if r.get('clash_mode') == mode],
+                                     [r for r in plain[section]['rules'] if r.get('clash_mode') == mode])
 
     def test_direct_and_reject_rules_preempt_selector_overrides(self):
         # First unconditional hit wins: a high-priority direct/reject rule
@@ -296,7 +417,7 @@ class NetworkPolicy(unittest.TestCase):
                            'ip_cidr': ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] + ULA,
                            'action': 'reject'}])
         self.assertEqual([r for r in route if r.get('outbound')],
-                         [{'package_name': ['org.example.app'], 'action': 'route', 'outbound': '🚀proxy'}])
+                         [{'package_name': ['org.example.app'], 'action': 'route', 'outbound': '🚀proxy'}] * 2)
         self.assertTrue(any(r.get('package_name') == ['org.example.app'] and r.get('server') == 'dns-fakeip'
                             for r in self.own_dns(config['dns']['rules'])))
         # Merged with follow and override lan flags: unique keeps one entry.
@@ -321,7 +442,9 @@ class NetworkPolicy(unittest.TestCase):
         # A global AAAA empty answer outranks every mode, FakeIP and DoH rule,
         # never relying on dns.strategy.
         self.assertEqual(rules[0], {'query_type': ['AAAA'], 'action': 'predefined', 'rcode': 'NOERROR'})
-        self.assertEqual([r.get('clash_mode') for r in rules[1:3]], ['direct', 'global'])
+        self.assertEqual(rules[1]['action'], 'reject')
+        self.assertEqual(rules[1]['package_name'], ['org.example.app', 'org.example.more'])
+        self.assertEqual([r.get('clash_mode') for r in rules[8:10]], ['direct', 'global'])
         forced = [r for r in self.own_dns(rules) if r.get('server') == 'dns-fakeip']
         self.assertTrue(all(r['query_type'] == ['A'] for r in forced))
         route = config['route']['rules']
@@ -336,8 +459,10 @@ class NetworkPolicy(unittest.TestCase):
                                     'ip_cidr': ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] + ULA,
                                     'action': 'reject'})
         self.assertEqual(route[3], {'ip_version': 6, 'action': 'reject'})
-        self.assertEqual([r.get('clash_mode') for r in route[4:7]], ['direct', 'global', 'global'])
-        self.assertTrue(route[7]['ip_is_private'])
+        self.assertEqual([r.get('package_name') for r in route[4:6]],
+                         [['org.example.app'], ['org.example.more']])
+        self.assertEqual([r.get('clash_mode') for r in route[6:9]], ['direct', 'global', 'global'])
+        self.assertTrue(route[9]['ip_is_private'])
         # No package-scoped v6 rule and no enumerated v6 CIDR anywhere: the
         # address-family reject is the only v6 guard and it is global.
         self.assertEqual([r for r in route if r.get('package_name') and r.get('ip_version')], [])
@@ -474,10 +599,11 @@ class NetworkPolicy(unittest.TestCase):
         (self.base / 'config/dns.json').write_text(dns_stock.replace('223.5.5.5', '223.5.5.6'))
         p = run(dict(EMPTY, network={'ip_strategy': 'ipv4_only'}, groups=[GROUP], apps=[
             {'package': 'org.example.app', 'mode': 'override', 'target': {'kind': 'custom', 'id': 'g1'}}]))
-        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(p.returncode, 78, p.stderr)
         self.assertIn('network policy ipv4_only refused; the dns template is customized', p.stderr)
         self.assertIn('restore the stock dns template or clear network.ip_strategy', p.stderr)
         self.assertEqual((self.base / 'runtime/config.json').read_bytes(), shipped)
+        self.assertEqual(list((self.base / 'runtime').glob('.nx-plan.*')), [])
         # ipv4_only on a customized route template: no single ip_version:6
         # reject can be placed after the DNS hijack guard, so refused too.
         (self.base / 'config/dns.json').write_text(dns_stock)
@@ -492,20 +618,61 @@ class NetworkPolicy(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn('network policy lan:true refused; the route template is customized', p.stderr)
         self.assertEqual((self.base / 'runtime/config.json').read_bytes(), shipped)
-        # Plain forcing (no explicit ipv4_only/lan) keeps its warning-only
-        # gate: the override still routes through its group via the
-        # pre-existing pipeline, only the FakeIP/DoH forcing is skipped.
+        # Selector forcing without explicit ipv4_only/lan must also refuse
+        # customized DNS, not silently ship a route without its protection.
         (self.base / 'config/route.json').write_text(route_stock)
         (self.base / 'config/dns.json').write_text(dns_stock.replace('223.5.5.5', '223.5.5.6'))
         p = run(dict(EMPTY, groups=[GROUP], apps=[
             {'package': 'org.example.app', 'mode': 'override', 'target': {'kind': 'custom', 'id': 'g1'}}]))
+        self.assertEqual(p.returncode, 78, p.stderr)
+        self.assertIn('ERROR: network policy DNS forcing refused; the dns template is customized', p.stderr)
+        self.assertEqual((self.base / 'runtime/config.json').read_bytes(), shipped)
+        self.assertEqual(list((self.base / 'runtime').glob('.nx-plan.*')), [])
+        # No forced selector app: custom DNS still works for direct/follow
+        # and ordinary strategy preferences, without adding protected rules.
+        p = run(dict(EMPTY, network={'ip_strategy': 'prefer_ipv6'}, apps=[
+            {'package': 'org.example.direct', 'mode': 'override', 'target': {'kind': 'builtin', 'tag': 'direct'}},
+            {'package': 'org.example.follow', 'mode': 'follow'}]))
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('network policy DNS rules skipped; the dns template is customized', p.stderr)
+        self.assertNotIn('network policy DNS forcing refused', p.stderr)
         config = json.loads((self.base / 'runtime/config.json').read_text())
+        self.assertEqual(config['dns']['strategy'], 'prefer_ipv6')
         self.assertEqual(self.own_dns(config['dns']['rules']), [])
         self.assertEqual([s for s in config['dns']['servers'] if s['tag'].startswith('dns-app-')], [])
-        self.assertTrue(any(r.get('package_name') == ['org.example.app'] and r.get('outbound') == '组一'
-                            for r in config['route']['rules']))
+        self.assertTrue(any(r.get('package_name') == ['org.example.direct'] and r.get('outbound') == 'direct'
+                             for r in config['route']['rules']))
+
+    def test_stock_dns_candidate_faults_refuse_forcing(self):
+        policy = dict(EMPTY, groups=[GROUP], apps=[
+            {'package': 'org.example.app', 'mode': 'override', 'target': {'kind': 'custom', 'id': 'g1'}}])
+        self.build(policy)
+        shipped = (self.base / 'runtime/config.json').read_bytes()
+        stock_hash = hashlib.sha256((self.base / 'config/dns.json').read_bytes()).hexdigest()
+        self.assertEqual(stock_hash, hashlib.sha256((TEMPLATE / 'dns.json').read_bytes()).hexdigest())
+        script = self.scripts['full']
+        original = script.read_text()
+        anchor = '\nnx_plan=\n'
+        self.assertEqual(original.count(anchor), 1)
+        faults = {
+            'missing_upstream': '.dns.servers = [.dns.servers[] | select(.tag != "dns-proxy")]',
+            'tag_conflict_with_detour': '.dns.servers += [{"type": "https", "tag": "dns-app-组一", "server": "192.0.2.2", "detour": "组一"}]',
+            'missing_fakeip': '.dns.servers = [.dns.servers[] | select(.tag != "dns-fakeip")]',
+        }
+        for name, expression in faults.items():
+            with self.subTest(fault=name):
+                # Mutate only the temporary candidate immediately before
+                # network planning. Stock input/hash and the stub core stay
+                # unchanged; an unrelated detoured tag cannot mask failure.
+                expression += ' | .dns.servers += [{"type": "https", "tag": "dns-app-unrelated", "server": "192.0.2.3", "detour": "组一"}]'
+                injection = f'\n"$YQ" -p=json -o=json -i \'{expression}\' "$candidate" || exit 1\n'
+                script.write_text(original.replace(anchor, injection + anchor))
+                p = subprocess.run(['/system/bin/sh', str(script)], env=self.env,
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(p.returncode, 78, p.stdout + p.stderr)
+                self.assertIn('ERROR: network policy DNS forcing refused; invalid dns-proxy upstream, dns-fakeip server or dns-app tag conflict', p.stderr)
+                self.assertEqual((self.base / 'runtime/config.json').read_bytes(), shipped)
+                self.assertEqual(list((self.base / 'runtime').glob('.nx-plan.*')), [])
+                self.assertEqual(hashlib.sha256((self.base / 'config/dns.json').read_bytes()).hexdigest(), stock_hash)
 
     def test_fallback_and_recovery_modes_never_stack(self):
         policy = dict(EMPTY, network={'ip_strategy': 'ipv4_only'}, groups=[GROUP], apps=[

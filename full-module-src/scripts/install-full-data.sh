@@ -116,7 +116,24 @@ for profile in default default-with-providers user; do
     if [ "$profile" = default-with-providers ] && [ -f "$stage/config/config.json" ]; then continue; fi
     arg=--$profile; [ "$profile" != user ] || arg=
     report=$stage/runtime/install-$profile.log
-    if ! SH_SINGBOX_BASE="$stage" SH_BUILD_DRY_RUN=1 /system/bin/timeout -s KILL 30 /system/bin/sh "$stage/scripts/build-yq.sh" $arg > "$report" 2>&1 || grep -q '^WARNING: empty default group blocked' "$report"; then
+    rc=0
+    SH_SINGBOX_BASE="$stage" SH_BUILD_DRY_RUN=1 /system/bin/timeout -s KILL 30 /system/bin/sh "$stage/scripts/build-yq.sh" $arg > "$report" 2>&1 || rc=$?
+    [ "$rc" != 78 ] || fail '离线校验触发安全拒绝，升级已取消，保留原安装。'
+    if [ "$profile" = user ]; then
+        [ "$rc" = 0 ] || fail '用户配置离线校验失败，升级已取消，保留原安装。'
+        if grep -Eq '^(WARNING: empty default group blocked|WARNING: user providers invalid)' "$report"; then
+            fail '用户配置需要回退，升级已取消，保留原安装。'
+        fi
+        if grep -Fxq 'Complete config validation failed; trying fragments and subscriptions' "$report"; then
+            fail '用户配置需要回退，升级已取消，保留原安装。'
+        fi
+        receipt_count=$(grep -c '^Candidate checked' "$report" || :)
+        [ "$receipt_count" = 1 ] && grep -Eqx 'Candidate checked; dry run, runtime/config[.]json unchanged; provider source: (user|default|setup)' "$report" || fail '用户配置校验回执无效，升级已取消，保留原安装。'
+        if [ -f "$stage/config/config.json" ]; then
+            grep -Fxq 'Candidate checked; dry run, runtime/config.json unchanged; provider source: user' "$report" || fail '用户配置校验回执无效，升级已取消，保留原安装。'
+        fi
+    fi
+    if [ "$rc" != 0 ] || grep -q '^WARNING: empty default group blocked' "$report"; then
         [ "$profile" != default ] || fail 'Independent defaults failed core or group validation; old installation retained.'
         echo "WARNING: $profile requires fallback. See runtime/install-$profile.log after activation."
     elif grep -q '^Candidate checked; .*provider source: setup$' "$report"; then

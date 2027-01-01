@@ -44,11 +44,11 @@ function buildSources() {
     whitelist = whitelist.replace(anchor, replacement);
   }
   let html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
-  // Mirrors the build: the live-rate section lands right before the global
-  // IP policy section, the AI egress section right before the shared one.
-  const trafficSlot = '      <div class="ovs">\n        <div class="toolbar"><h2>全局 IP 策略</h2>';
+  // Mirrors the build: the live-rate section lands at its own slot, the AI egress section right before the shared one.
+  const trafficSlot = '      <!-- studio-traffic -->';
   const sharedSlot = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
-  html = html.replace(trafficSlot, fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' + trafficSlot);
+  for (const slot of [trafficSlot, sharedSlot]) if (html.split(slot).length !== 2) throw Error('anchor drift: '+slot);
+  html = html.replace(trafficSlot, fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd());
   html = html.replace(sharedSlot, fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n' + sharedSlot);
   return { whitelist, html };
 }
@@ -98,6 +98,30 @@ const state = `on running 28 15 10 0 panel=${port}\n`;
   window.studioPresets = [];
   window.confirm = () => true;
   for (const [, src] of html.matchAll(/<script defer src="([^"]+)"/g)) {
+    // The bare source webroot home.js carries no build-time rides either,
+    // so the home routes pure-function library rides first, ahead of the
+    // presets line the build prepends before the page's own text.
+    if (src === 'home.js')
+      window.eval(fs.readFileSync(path.join(__dirname, '../src/webui/home-routes.js'), 'utf8'));
+    // The bare source webroot studio.js carries no build-time rides, so the
+    // libraries it delegates to load first, in build order: the group
+    // sources checkbox helper, the policy scope pure functions, then the
+    // rules editor (its save reference guard throws on the
+    // StudioPolicyScope.candidate gate, which must load first), and the app
+    // network layer.
+    if (src === 'studio.js')
+      for (const lib of ['group-sources.js','policy-scope.js','rules-editor.js','app-network.js'])
+        window.eval(fs.readFileSync(path.join(__dirname, '../src/webui', lib), 'utf8'));
+    // The bare source webroot subscriptions.js carries no build-time rides
+    // either, so the libraries it rides in the build load first, in build
+    // order: the reader, the upload and the update helpers - the update
+    // module rides raw here (no Test->Studio pass: only the build brands it).
+    if (src === 'subscriptions.js')
+      for (const lib of ['subscription-reader.js', 'subscription-upload.js', 'subscription-update.js'])
+        window.eval(fs.readFileSync(path.join(__dirname, '../src/webui', lib), 'utf8'));
+    if (src === 'whitelist.js')
+      for (const lib of ['layout.js','logs-view.js','history-view.js'])
+        window.eval(fs.readFileSync(path.join(__dirname, '../src/webui', lib), 'utf8'));
     window.eval(src === 'whitelist.js' ? whitelist : fs.readFileSync(path.join(webroot, src), 'utf8'));
   }
   const el = id => document.getElementById(id);

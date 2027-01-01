@@ -25,10 +25,8 @@
   <nav aria-label="配置页面">
     <button id="overview-tab" aria-controls="overview-panel" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v10H15v-7H9v7H3Z"/></svg>总览</button>
     <button id="groups-tab" aria-controls="groups-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>分组<i id="groups-dirty" hidden aria-label="未保存"></i></button>
-    <button id="rules-tab" aria-controls="rules-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M10 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>规则<i id="rules-dirty" hidden aria-label="未保存"></i><i id="home-dirty" hidden aria-label="内网未保存"></i></button>
-    <button id="apps-tab" aria-controls="apps-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>应用<i id="apps-dirty" hidden aria-label="未保存"></i></button>
     <button id="subscriptions-tab" aria-controls="subscriptions-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4a16 16 0 0 1 16 16M4 10a10 10 0 0 1 10 10M7 18a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"/></svg>订阅<i id="subscriptions-dirty" hidden aria-label="未保存"></i></button>
-    <button id="logs-tab" aria-controls="logs-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 8h8M8 12h8M8 16h5"/></svg>日志</button>
+    <button id="settings-tab" aria-controls="settings-panel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M9 4 10 2h4l1 2 2 1 2 .1 2 3.5-1 2v2.8l1 2-2 3.5-2 .1-2 1-1 2h-4l-1-2-2-1-2-.1-2-3.5 1-2v-2.8l-1-2 2-3.5L7 5Z"/></svg>设置<i id="settings-dirty" hidden aria-label="未保存"></i></button>
   </nav>
   <main>
     <div id="version-alert" role="alert" hidden>
@@ -36,6 +34,7 @@
       <p id="version-warn" hidden></p>
       <button type="button" id="version-reload">重新加载</button>
     </div>
+    <button id="settings-back" type="button" aria-controls="settings-panel" hidden><span aria-hidden="true">←</span>返回设置</button>
     <div class="toolbar" id="profile-toolbar">
         <label class="target"><svg aria-hidden="true"><use href="#layers-icon"/></svg><select id="target" aria-label="编辑模板"><option value="custom">用户配置</option><option value="defaults">默认模板</option></select></label>
         <button id="reload" class="reload"><svg aria-hidden="true"><use href="#refresh-icon"/></svg>重新读取</button>
@@ -74,22 +73,55 @@
         <div id="runtime" role="status">正在确认服务状态…</div>
         <p id="fallback-hint" class="notice warning" role="status" hidden></p>
       </div>
-      <!-- build-studio.py injects the live-rate .ovs section here, right
-           before the global IP policy section -->
-      <div class="ovs">
-        <div class="toolbar"><h2>全局 IP 策略</h2><button type="button" data-help="help-overview-ip" aria-label="全局 IP 策略说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><button id="network-save" class="primary" disabled>保存策略</button></div>
-        <label class="field">DNS 地址族<select id="network-strategy" aria-label="全局 IP 策略" disabled>
-          <option value="">继承模板（默认 IPv4 优先）</option>
-          <option value="ipv4_only">仅 IPv4</option>
-          <option value="prefer_ipv4">IPv4 优先</option>
-          <option value="prefer_ipv6">IPv6 优先</option>
-        </select></label>
-        <p class="notice" id="network-hint">保存后需重启核心。</p>
-      </div>
+      <!-- studio-traffic -->
       <!-- build-studio.py injects the AI egress .ovs section here,
            right before the shared-networking section -->
       <div class="ovs"><label class="master">热点与 USB 共享代理<input id="shared-enabled" type="checkbox" disabled></label>
         <div class="group-notice"><p class="notice" id="shared-hint">先开启系统共享，修改后重启核心生效。</p><button type="button" data-help="help-overview-sharing" aria-label="共享代理说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+      </div>
+      <div id="overview-shortcuts" role="group" aria-label="快捷入口"></div>
+    </section>
+    <section id="settings-panel" aria-label="设置" hidden>
+      <div class="card" id="settings-menu">
+        <button id="apps-tab" aria-controls="apps-panel" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>应用白名单<i id="apps-dirty" hidden aria-label="未保存"></i></button>
+        <button id="rules-tab" aria-controls="rules-panel" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M10 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>分流规则<i id="rules-dirty" hidden aria-label="未保存"></i></button>
+        <button id="home-tab" aria-controls="home-panel" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v11h5v-7h4v7h5V10"/></svg>回家与内网<i id="home-dirty" hidden aria-label="内网未保存"></i></button>
+        <button id="network-tab" aria-controls="network-panel" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 0 0 18 15 15 0 0 0 0-18"/></svg>网络设置<i id="network-dirty" hidden aria-label="未保存"></i></button>
+        <button id="core-tab" aria-controls="core-management-panel" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></svg>核心管理</button>
+        <button id="logs-tab" aria-controls="logs-panel" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 8h8M8 12h8M8 16h5"/></svg>日志</button>
+        <button id="history-tab" aria-controls="history-panel" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.6 7M3 4v7h7M12 7v5l3 2"/></svg>历史恢复</button>
+        <button id="about-tab" aria-controls="about-panel" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg>关于</button>
+      </div>
+    </section>
+    <section id="core-management-panel" class="card" aria-labelledby="core-management" hidden>
+      <h2 id="core-management">核心管理</h2>
+      <div id="core-identity" aria-label="核心身份">
+        <p>当前核心：<span id="core-identity-current" role="status">尚未读取</span></p>
+        <p>内置清单版本：<span id="core-identity-builtin">尚未读取</span></p>
+        <p id="core-identity-hint" class="notice error" role="status" hidden></p>
+        <button id="core-identity-refresh" type="button">刷新核心身份</button>
+      </div>
+      <label class="master">开机自启<span id="autostart-state" role="status">未知</span><input id="autostart-toggle" type="checkbox" aria-describedby="autostart-hint" disabled></label>
+      <p class="notice" id="autostart-hint" role="status" hidden></p>
+      <div id="core-actions" hidden>
+        <div class="toolbar"><h2>核心切换</h2><button type="button" id="core-refresh" disabled>刷新目录</button></div>
+        <p>当前渠道：<span id="core-current">尚未读取</span></p>
+        <p>候选核心：<span id="core-candidate">尚未读取</span></p>
+        <p>候选完整 SHA256：<code id="core-candidate-hash">尚未读取</code></p>
+        <label class="field" for="core-source">候选来源</label>
+        <select id="core-source" disabled>
+          <option value="stable">下载稳定版</option>
+          <option value="beta">下载测试版</option>
+          <option value="builtin">使用内置快照</option>
+          <option value="previous">使用上一版本</option>
+        </select>
+        <p class="notice">仅“下载稳定版”和“下载测试版”在点击“准备候选”时联网；兼容性检查针对已保存配置，切换可能短暂中断网络。</p>
+        <div class="core-buttons">
+          <button type="button" id="core-stage" disabled>准备候选</button>
+          <button type="button" id="core-check" disabled>检查兼容性</button>
+          <button type="button" id="core-apply" class="primary" disabled>确认切换</button>
+        </div>
+        <p id="core-feedback" role="status" aria-live="polite" class="notice" hidden></p>
       </div>
     </section>
     <section id="apps-panel" class="card" aria-label="应用白名单" hidden>
@@ -117,9 +149,10 @@
       <div id="rules"></div>
       <div class="savebar"><span id="rules-count"></span><button id="rules-check" disabled>检查规则</button><button id="rules-save" class="primary" disabled>保存规则</button></div>
     </section>
-    <section id="home-panel" class="card" aria-label="回家与内网">
+    </div>
+    <section id="home-panel" class="card" aria-label="回家与内网" hidden>
       <div class="toolbar">
-        <input id="home-target" type="hidden" value="custom"><h2>回家与内网</h2><button type="button" data-help="help-rules-home" aria-label="回家与内网说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        <input id="home-target" type="hidden" value="custom"><h2>回家与内网</h2><button type="button" data-help="help-home" aria-label="回家与内网说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
         <button id="home-reload" class="reload">重读路由</button>
       </div>
       <label class="master">启用内网路由<input id="home-enabled" type="checkbox" disabled></label>
@@ -129,21 +162,32 @@
       <div id="home-routes"></div>
       <div class="savebar"><span id="home-count"></span><button id="home-check" disabled>检查路由</button><button id="home-save" class="primary" disabled>保存路由</button></div>
     </section>
-    <details class="help" id="rule-mirror">
-      <summary>规则集拉取代理</summary>
-      <label class="field">加速站根地址<input type="url" id="mirror-prefix" placeholder="https://mirror.example.org/" autocomplete="off" spellcheck="false" maxlength="256" disabled></label>
-      <div class="group-notice"><p class="notice">仅填可信 HTTPS 加速站，勿填订阅或本机代理。留空保存可恢复。</p><button type="button" data-help="help-rules-mirror" aria-label="规则集拉取代理说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
-      <div class="toolbar"><button id="mirror-clear" disabled>清空地址</button><button id="mirror-save" class="primary" disabled>保存设置</button></div>
-      <p id="mirror-status" role="status"></p>
-    </details>
-    </div>
+    <section id="network-panel" aria-label="网络设置" hidden>
+      <div class="card">
+        <div class="toolbar"><h2>全局 IP 策略</h2><button type="button" data-help="help-network-ip" aria-label="全局 IP 策略说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><button id="network-save" class="primary" disabled>保存策略</button></div>
+        <label class="field">DNS 地址族<select id="network-strategy" aria-label="全局 IP 策略" disabled>
+          <option value="">继承模板（默认 IPv4 优先）</option>
+          <option value="ipv4_only">仅 IPv4</option>
+          <option value="prefer_ipv4">IPv4 优先</option>
+          <option value="prefer_ipv6">IPv6 优先</option>
+        </select></label>
+        <p class="notice" id="network-hint">保存后需重启核心。</p>
+      </div>
+      <details class="help" id="rule-mirror">
+        <summary>规则集拉取代理</summary>
+        <label class="field">加速站根地址<input type="url" id="mirror-prefix" placeholder="https://mirror.example.org/" autocomplete="off" spellcheck="false" maxlength="256" disabled></label>
+        <div class="group-notice"><p class="notice">仅填可信 HTTPS 加速站，勿填订阅或本机代理。留空保存可恢复。</p><button type="button" data-help="help-network-mirror" aria-label="规则集拉取代理说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+        <div class="toolbar"><button id="mirror-clear" disabled>清空地址</button><button id="mirror-save" class="primary" disabled>保存设置</button></div>
+        <p id="mirror-status" role="status"></p>
+      </details>
+    </section>
     <section id="groups-panel" class="card" hidden>
       <div class="group-notice">
       <p class="notice">无匹配节点时 Compatible 兼容直连，流量不经代理。</p><button type="button" data-help="help-groups" aria-label="分组说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
       </div>
       <h2>内置出站 · 只读</h2><div id="builtins"></div>
       <div class="toolbar"><h2>自定义 Selector</h2><button id="add-group" disabled>＋ 创建分组</button></div>
-      <details id="group-presets" hidden><summary>添加预置分组</summary><p>预置分组默认停用，可修改或删除。选择来源并确认筛选条件后启用，保存后到规则页配置回家路由。</p></details>
+      <details id="group-presets" hidden><summary>添加预置分组</summary><p>预置分组默认停用，可修改或删除。选择来源并确认筛选条件后启用，保存后到「设置 → 回家与内网」配置回家路由。</p></details>
       <div id="groups"></div>
       <button id="preview" disabled>预览本地节点</button><div id="matches"></div>
       <div class="savebar"><span id="groups-count"></span><button id="groups-check" disabled>检查分组</button><button id="groups-save" class="primary" disabled>保存分组</button></div>
@@ -166,8 +210,8 @@
         <div id="sub-local-fields">
           <label class="master" id="sub-full-field">完整 Sing-box 配置<input id="sub-full" type="checkbox"></label>
           <label class="master" id="sub-fragment-field">导入散装配置<input id="sub-fragment" type="checkbox"></label>
-          <div class="group-notice" id="sub-fragment-help" hidden><p class="notice">按原文件名替换同名文件；providers.json 非空时优先于订阅来源、不合并。</p><button type="button" data-help="help-sub-fragment" aria-label="散装导入说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
-          <div class="group-notice" id="sub-full-help" hidden><p class="notice">仅导入可信的独立 JSON，写入 config/config.json，优先于全部来源、不叠加。</p><button type="button" data-help="help-sub-full" aria-label="完整配置说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+          <div class="group-notice" id="sub-fragment-help" hidden><p class="notice">首次使用，先添加订阅或导入本地节点，再导入应用和回家路由设置。按原文件名替换同名文件；providers.json 非空时优先于订阅来源、不合并。</p><button type="button" data-help="help-sub-fragment" aria-label="散装导入说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+          <div class="group-notice" id="sub-full-help" hidden><p class="notice">仅导入可信的独立 JSON，写入 config/config.json，优先于全部来源、不叠加。完整配置生效时，页面设置的指定应用分流和回家路由不生效。</p><button type="button" data-help="help-sub-full" aria-label="完整配置说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
           <label class="field">配置文件 · 最多 4 MiB<input id="sub-file" type="file"></label>
           <div id="sub-node-help" class="group-notice"><p class="notice">YAML/YML、JSON、TXT · 仅导入节点</p><button type="button" data-help="help-sub-clash" aria-label="本地格式说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-.01 0zm0 8.8v6.4m0-10.4v.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
           <details id="sub-manual"><summary>无法选文件？粘贴文件内容</summary><label class="field">格式<select id="sub-format"><option value="yaml">YAML</option><option value="txt">TXT</option><option value="json">JSON</option></select></label><textarea id="sub-text" aria-label="文件内容" rows="5" spellcheck="false" autocomplete="off"></textarea></details>
@@ -198,6 +242,16 @@
         <div id="sub-primary"></div>
       </section>
     </div>
+    <section id="history-panel" class="card" aria-label="历史恢复" hidden>
+      <div class="toolbar"><h2>历史恢复</h2><button id="history">查看历史</button></div>
+      <div id="backups"></div>
+      <p>历史恢复会替换当前模板的策略开关、白名单、规则、分组和全局 IP 策略，以及这些设置的未保存草稿。服务状态、回家路由和规则集下载加速地址不受影响，回家路由单独备份。策略备份包含私人信息，位于 <code>/data/adb/sh_singbox_test/policy-backups/</code>。</p>
+    </section>
+    <section id="about-panel" class="card" aria-labelledby="about-title" hidden>
+      <h2 id="about-title">Sing Box Studio</h2>
+      <p id="about-version" class="notice" role="status">版本未确认</p>
+      <p><a href="https://github.com/fsyllkn/sing-box-studio">项目主页</a></p>
+    </section>
     <details class="help" id="overview-help">
       <summary>总览使用说明</summary>
       <details><summary>快速开始</summary>
@@ -207,10 +261,7 @@
       </details>
       <details id="help-overview"><summary>运行与启停</summary>
         <p id="help-overview-runtime">先停止其他代理，再打开服务开关。启动期间开关锁定，亮起后查看「运行状态」，确认实际使用的模板、节点来源和加载数量。已加载不代表节点一定可用。</p>
-        <p>关闭服务会停止核心和守护进程。设备重启后需手动开启。右上角「核心面板」可选择节点；打不开时检查控制器地址、端口与密钥。</p>
-        <details><summary>全局 IP 策略</summary>
-          <p id="help-overview-ip"><strong>全局 IP 策略：</strong>「仅 IPv4」停止解析 AAAA 记录并拒绝已接管应用的 IPv6 连接地址（含 NAT64 前缀）；「IPv4/IPv6 优先」只改变解析顺序。仅用户分文件配置且启用自定义策略时叠加，完整配置与兜底构建不叠加；定制 DNS 或路由模板后该设置会使构建被拒，需先恢复内置模板。保存后需重启核心。仅约束核心接管的本机流量，不改变远端出口与系统层。</p>
-        </details>
+        <p>关闭服务会停止核心和守护进程。开机自启默认关闭，可在「设置 → 核心管理」中开启。右上角「核心面板」可选择节点；打不开时检查控制器地址、端口与密钥。</p>
       </details>
       <details><summary>实时速率</summary>
         <p id="help-overview-traffic">「实时速率」仅统计核心处理的流量。上传和下载共用刻度，峰值是最近 60 秒内出现的最高单向速率。离开总览或切到后台时暂停，返回后自动恢复。「监控」开关仅保存在当前浏览器。</p>
@@ -238,13 +289,10 @@
         <p class="guide-tip"><strong>提前准备：</strong>切到「默认模板」，配置独立可用的节点、白名单和必要路由。发生回退后，到「日志」找出原因，修复用户配置并在总览启动或重启核心，再在总览确认已恢复。</p>
       </details>
       <details><summary>升级与常见问题</summary>
-        <p>升级前请另行备份重要配置；「查看历史」中的策略备份不含全部配置。免重启安装成功不等于核心已启动——重新进入模块，核对模块版本与「运行状态」显示的模板和节点来源。</p>
+        <p>升级前请另行备份重要配置；「设置 → 历史恢复」中的策略备份不含全部配置。免重启安装成功不等于核心已启动——重新进入模块，核对模块版本与「运行状态」显示的模板和节点来源。</p>
         <p>界面疑似显示旧内容时：先在本地另行记录未保存的修改，不要用疑似旧的页面保存覆盖配置；退出管理器后重新打开再核对。这不一定由缓存引起，需自行确认。</p>
         <p>保存未生效？依次核对：顶部下拉选择的是编辑目标，不是正在运行的配置；完整配置优先于散装配置与订阅来源；保存后需在总览启动或重启核心；仍异常时到「日志」查看构建与回退原因。请勿通过清除数据排查。</p>
       </details>
-      <div class="toolbar"><h2>策略与接管名单</h2><button id="history">查看历史</button></div>
-      <div id="backups"></div>
-      <p>历史恢复会替换当前模板的策略开关、白名单、规则和分组。回家路由单独备份。策略备份包含私人信息，位于 <code>/data/adb/sh_singbox_test/policy-backups/</code>。</p>
     </details>
     <details class="help" id="groups-help" hidden>
       <summary>分组使用说明</summary>
@@ -285,11 +333,20 @@
           <li>点「加入草稿」，检查顺序后点「保存规则」。</li>
         </ol>
       </details>
-      <details><summary>回家与内网</summary>
-        <p id="help-rules-home">单独启用并保存路由。网段如 <code>10.0.0.0/24</code>，每行一个，按顺序匹配。Wi-Fi 名称按大小写和空格完整匹配；匹配时直连目标网段，否则走指定分组。留空始终走指定分组，请选择能访问内网的可信节点。指定分组零匹配时按 Compatible 兼容直连，可能直接访问当前网络同地址设备，请检查分组来源与筛选。</p>
+    </details>
+    <details class="help" id="home-help" hidden>
+      <summary>回家与内网使用说明</summary>
+      <details id="help-home"><summary>路由与 Wi-Fi 匹配</summary>
+        <p>单独启用并保存路由。网段如 <code>10.0.0.0/24</code>，每行一个，按顺序匹配。Wi-Fi 名称按大小写和空格完整匹配；匹配时直连目标网段，否则走指定分组。留空始终走指定分组，请选择能访问内网的可信节点。指定分组零匹配时按 Compatible 兼容直连，可能直接访问当前网络同地址设备，请检查分组来源与筛选。</p>
+      </details>
+    </details>
+    <details class="help" id="network-help" hidden>
+      <summary>网络设置使用说明</summary>
+      <details id="help-network"><summary>全局 IP 策略</summary>
+        <p id="help-network-ip"><strong>全局 IP 策略：</strong>「仅 IPv4」停止解析 AAAA 记录并拒绝已接管应用的 IPv6 连接地址（含 NAT64 前缀）；「IPv4/IPv6 优先」只改变解析顺序。仅用户分文件配置且启用自定义策略时叠加，完整配置与兜底构建不叠加；定制 DNS 或路由模板后该设置会使构建被拒，需先恢复内置模板。保存后需重启核心。仅约束核心接管的本机流量，不改变远端出口与系统层。</p>
       </details>
       <details><summary>规则集下载加速</summary>
-        <p id="help-rules-mirror">启动时无法直连 GitHub，可填写可信 HTTPS 加速站根地址（如 <code>https://mirror.example.org/</code>，需支持「站点地址 + 原始网址」的服务），保存后在总览启动或重启核心。仅改写生成配置中的 GitHub Release、Raw 远程二进制 .srs 地址，影响首次下载及后续更新，不清除已有缓存。用户和默认模板分别设置，建议兜底也验证下载通道。</p>
+        <p id="help-network-mirror">启动时无法直连 GitHub，可填写可信 HTTPS 加速站根地址（如 <code>https://mirror.example.org/</code>，需支持「站点地址 + 原始网址」的服务），保存后在总览启动或重启核心。仅改写生成配置中的 GitHub Release、Raw 远程二进制 .srs 地址，影响首次下载及后续更新，不清除已有缓存。用户和默认模板分别设置，建议兜底也验证下载通道。</p>
       </details>
     </details>
     <details class="help" id="apps-help" hidden>

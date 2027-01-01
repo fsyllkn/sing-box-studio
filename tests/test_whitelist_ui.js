@@ -33,13 +33,12 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
   let html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
   if (traffic) {
     const before = html;
-    // Mirrors the build: the live-rate section lands right before the global
-    // IP policy section, the AI egress section right before the shared one -
+    // Mirrors the build: the live-rate section lands at its own slot, the AI egress section right before the shared one -
     // after runtime status and the fallback hint.
-    const trafficSlot = '      <div class="ovs">\n        <div class="toolbar"><h2>全局 IP 策略</h2>';
+    const trafficSlot = '      <!-- studio-traffic -->';
     const sharedSlot = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
     for (const slot of [trafficSlot, sharedSlot]) assert.equal(html.split(slot).length - 1, 1, `anchor drift: ${JSON.stringify(slot)}`);
-    html = html.replace(trafficSlot, fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' + trafficSlot);
+    html = html.replace(trafficSlot, fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd());
     html = html.replace(sharedSlot, fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n' + sharedSlot);
     assert.notEqual(html, before);
   }
@@ -71,15 +70,53 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
     document.head.innerHTML = `<meta name="studio-version" content="${arguments[0].versionMeta.version}">` +
       `<meta name="studio-version-code" content="${arguments[0].versionMeta.code}">`;
   else if (arguments[0]?.versionHead) document.head.innerHTML = arguments[0].versionHead;
+  if (arguments[0]?.buildMeta !== undefined) {
+    const tag = document.createElement('meta');
+    tag.name = 'studio-build-id'; tag.content = arguments[0].buildMeta;
+    document.head.append(tag);
+  }
   const elements = new Proxy({}, {get:(_,id) => document.getElementById(id)});
   Object.defineProperty(elements['app-scroll'],'clientHeight',{value:348});
   window.HTMLElement.prototype.fire = async function (event) {
     this.dispatchEvent(new window.Event(event));
     await loaded({elements});
+    // Raw log reads settle independently of the summary and policy controls.
+    if (['logs-tab','logs-kind','logs-refresh'].includes(this.id) && !calls.rawHang) {
+      const raw=elements['logs-raw'];
+      for (let i=0; i<300 && raw.textContent==='正在读取原文…'; i++)
+        await new Promise(resolve=>setTimeout(resolve,2));
+      assert.notEqual(raw.textContent,'正在读取原文…');
+    }
+    // The subscriptions entry read settles a microtask hop behind this
+    // await (the shared reader wraps the rpc in an extra async layer), so
+    // bounded-wait for the reading notice to clear instead of asserting
+    // against a half-settled page: same 2ms x 300 budget as loaded, and an
+    // explicit failure when the read never settles. No blind fixed sleeps.
+    if (event === 'click' && this.id === 'subscriptions-tab') {
+      for (let i = 0; i < 300; i++) {
+        if (elements['sub-message'].textContent !== '正在读取配置…') break;
+        await new Promise(resolve => setTimeout(resolve, 2));
+      }
+      assert.notEqual(elements['sub-message'].textContent, '正在读取配置…', 'subscriptions entry read never settled');
+    }
   };
   const commands = [], saves = [], checks = [], confirmations = [];
   const f0 = arguments[0] || {};
   const pendingUpdates = [];
+  const mirrors = new Map();
+  // One-shot parking for the first subscriptions.sh 'read' 'custom' reply
+  // (enabled by hangFirstSubRead): the mock captures the output computed at
+  // that very moment plus the bridge callback, and the test later releases
+  // it exactly once - with the captured success, or with a failure whose
+  // stderr carries a sensitive sentinel that must never reach the page.
+  const firstSubRead = { captured: null, released: false,
+    release(ok) {
+      if (this.released) throw new Error('the parked subscriptions read was already released');
+      if (!this.captured) throw new Error('no subscriptions read was parked');
+      this.released = true;
+      if (ok) this.captured.callback(0, this.captured.output, '');
+      else this.captured.callback(1, '', 'Synthetic stale read failure · SENTINEL://user:token@secret.example');
+    } };
   const policy = {version:1,enabled:true,groups:[],apps:legacyApps,rules};
   if (network) policy.network = network;
   const saved = new Map();
@@ -91,6 +128,9 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
   let allowConfirm = true;
   let homeReads = 0;
   const frames = [], calls = { list: 0, service:'on', failService:false };
+  // The autostart read failure flag rides the mutable calls record (seeded
+  // from the fixture option) so a test can flip it off between reads.
+  if (f0.failAutostartRead) calls.failAutostartRead = true;
   window.requestAnimationFrame = fn => frames.push(fn);
   const pm = {
     // f0.installed drives a fully synthetic device inventory (a real-world
@@ -136,13 +176,15 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
         } else if (script === 'module-prop') {
           // The observational version probe: one fixed read-only sed.
           assert.equal(command, '/system/bin/sh -c ' + core.shellQuote(
-            "sed -n '/^version=/p;/^versionCode=/p' " + core.shellQuote('/data/adb/modules/A_sh_singbox_copy_test/module.prop')));
+            "sed -n '/^version=/p;/^versionCode=/p" + (f0.buildMeta !== undefined || f0.versionHead?.includes('studio-build-id')
+              ? ';/^studioBuildId=/p' : '') + "' " + core.shellQuote('/data/adb/modules/A_sh_singbox_copy_test/module.prop')));
           calls.versionReads = (calls.versionReads || 0) + 1;
           const prop = calls.versionProp !== undefined ? calls.versionProp : f0.versionProp;
           const fail = prop === 'fail';
           const text = fail ? '' : prop || '';
           const respond = () => window[callback](fail ? 1 : 0, text, fail ? 'Synthetic prop failure' : '');
-          if (f0.versionDelay) setTimeout(respond, f0.versionDelay);
+          if (calls.hangVersion || f0.hangVersion) pendingUpdates.push(respond);
+          else if (f0.versionDelay) setTimeout(respond, f0.versionDelay);
           else queueMicrotask(respond);
           return;
         } else assert.ok(command.startsWith(`/system/bin/sh '/data/adb/modules/A_sh_singbox_copy_test/scripts/${script}.sh' `));
@@ -157,13 +199,26 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
         } else if (script === 'subscriptions') {
           const arg = command.split("'").at(-2);
           if (command.includes("'mirror'") || command.includes("'set-mirror'")) {
-            if (command.includes("'set-mirror'")) calls.mirror=JSON.parse(Buffer.from(arg,'base64').toString());
-            output=JSON.stringify({revision,prefix:calls.mirror?.prefix || ''});
+            if (command.includes("'set-mirror'")) {
+              calls.mirror=JSON.parse(Buffer.from(arg,'base64').toString());
+              mirrors.set(target,calls.mirror.prefix);
+            }
+            output=JSON.stringify({revision,prefix:mirrors.get(target) || ''});
+            if (command.includes("'mirror' 'custom'") && f0.hangMirror) {
+              pendingUpdates.push(() => window[callback](0, output, '')); return;
+            }
+            if (command.includes("'set-mirror'") && f0.badMirrorReceipt) output=JSON.stringify({revision,prefix:''});
           }
           else if (/'(complete|install-full|toggle-full)'/.test(command)) {
             if (command.includes("'install-full'")) calls.full='active';
             if (command.includes("'toggle-full'")) calls.full=calls.full==='active'?'paused':'active';
-            output=JSON.stringify({revision,status:calls.full || 'none'});
+            // Optional fault injection for the complete fallback read: the
+            // parked failure only fires when a test arms it after the
+            // fragment commit, so the fallback branch can fail on demand.
+            if (command.includes("'complete'") && calls.failComplete) {
+              errno = 1; error = 'Synthetic complete read failure · SENTINEL://user:token@secret.example';
+            }
+            else output=JSON.stringify({revision,status:calls.full || 'none'});
           }
           else if (command.includes("'begin'")) output='f'.repeat(32);
           else if (command.includes("'chunk'")) (calls.chunks ||= []).push(Buffer.from(arg,'base64'));
@@ -181,6 +236,15 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
             output=JSON.stringify({content:Buffer.from('中文节点\n</textarea><script>bad()</script>').toString('base64')});
           }
           else {
+            if (command.includes("'read'")) {
+              // Optional fault injection: once a fragment has been committed
+              // (calls.fragment set), the subscriptions read fails with a
+              // sensitive sentinel in the stderr that must never reach the
+              // page - it only ever fires after the fragment already landed.
+              if (f0.failSubReadAfterFragment && calls.fragment) {
+                errno = 1; error = 'Synthetic post-fragment read failure · SENTINEL://user:token@secret.example';
+              }
+            }
             if (command.includes("'restore-builtin'")) calls.templateType='builtin';
             if (command.includes("'fragment'")) calls.fragment=JSON.parse(Buffer.from(arg,'base64').toString());
             if (command.includes("'add'")) calls.sub=JSON.parse(Buffer.from(arg,'base64').toString());
@@ -209,7 +273,10 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
           else if (f0.hangCheck) { pendingUpdates.push(() => window[callback](0, output, '')); return; }
         }
         else if (command.includes("'preview'")) output = JSON.stringify([{tag:'新组',sources:[{source:'self',state:'ready',count:1,names:['东京 <b>']},{source:'other',state:'pending',count:0,names:[]}]}]);
-        else if (command.includes("'history'")) output = JSON.stringify({revision:snapshot.revision,backups:['20261213-130000-1-'+revision]});
+        else if (command.includes("'history'")) {
+          output = f0.historyReply ?? JSON.stringify({revision:snapshot.revision,backups:['20261213-130000-1-'+revision]});
+          if (f0.hangHistory) { pendingUpdates.push(() => window[callback](0, output, '')); return; }
+        }
         else if (command.includes("'restore'")) { saved.delete(target); output = JSON.stringify({revision,packages,policy}); }
         else if (command.includes("'read'")) {
           if (failRead) { errno = 1; error = 'Synthetic read failure'; }
@@ -231,6 +298,7 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
           }
           else if (op === 'state') {
             if (f0.failState) { errno = 1; error = 'Synthetic state failure'; }
+            else if (calls.parkStatus) { calls.replyStatus = data => window[callback](0,data,''); return; }
             else output = calls.runtime || `${calls.service} ${calls.service==='on'?'running':'stopped'} 28 15 10 0\n`;
           }
           else if (calls.failService) { errno=1; error='已有 Action'; }
@@ -244,12 +312,21 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
           if (failSave || request.revision !== snapshot.revision) { errno = 1; error = 'Whitelist changed since loading'; }
           else {
             saved.set(target,{...next,revision:(10+saves.length).toString(16).repeat(64).slice(0,64)});
-            output = JSON.stringify(saved.get(target));
+            output = JSON.stringify(f0.badStrategyReceipt ? snapshot : saved.get(target));
           }
           // A hanging save keeps the reply pending until flushUpdates, so a
           // test can tap the save button again while the write is in flight.
           if (f0.hangSave && !errno) { pendingUpdates.push(() => window[callback](0, output, '')); return; }
         } else throw new Error('Unexpected RPC');
+        // The optional one-shot park holds back the FIRST subscriptions
+        // 'read' of the custom target: the reply - carrying the output
+        // computed at that very moment - never reaches the page until the
+        // test releases the captured output and callback.
+        if (f0.hangFirstSubRead && !firstSubRead.captured &&
+            script === 'subscriptions' && command.includes("'read' 'custom'")) {
+          firstSubRead.captured = { output, callback: window[callback] };
+          return;
+        }
         queueMicrotask(() => window[callback](errno, output, error));
       },
     };
@@ -258,12 +335,142 @@ function fixture({ bridge = 'modern', packages = ['com.example.keep', 'org.missi
     if (bridge === 'broken') window.ksu.pm = () => ({ listPackages() { throw new Error('Unsupported'); } });
   }
   window.confirm = text => { confirmations.push(text); return allowConfirm; };
+  // The built page loads root-bridge.js first (build-studio.py injects the
+  // script tag ahead of whitelist-core.js), so the bare-source fixture
+  // evaluates the real bridge before any page script - and then swaps in a
+  // fake StudioBridge that records the autostart traffic: the real bridge
+  // would address the studio CLI, which this ksu mock never speaks. The
+  // fake's rejections carry sensitive-looking cargo (stderr sentinel) that
+  // must never reach the page - the overview toggle only ever shows
+  // err.message.
+  window.eval(fs.readFileSync(path.join(__dirname, '../src/webui/root-bridge.js'), 'utf8'));
+  const autostartCalls = { reads: [], saves: [] };
+  const coreCalls = [];
+  const coreActions = { calls: [], catalog: null, readHook: null };
+  const autostart = { enabled: f0.autostart === true };
+  const parkedAutostartSaves = [];
+  const parkedAutostartReads = [];
+  if (bridge !== 'none') {
+    window.StudioBridge = {
+      read(key) {
+        if (f0.coreActions && key === 'service.status') {
+          coreActions.calls.push(key);
+          return Promise.resolve({service:'on',status:'running',elapsedMs:0,selectedComplete:true,
+            fallbackEmpty:false,source:'complete',providerCount:0,panelPort:0,hasSecret:false});
+        }
+        if (key === 'core.status') {
+          coreCalls.push(key);
+          return Promise.resolve({builtin:{version:'1.2.3',sha256:'a'.repeat(64)},current:{state:'missing'}});
+        }
+        autostartCalls.reads.push(key);
+        if (key !== 'autostart.status')
+          return Promise.reject(new Error('fake bridge: unexpected read ' + key));
+        // hangAutostartRead parks every status read for the test to release
+        // exactly once; the live calls flag (seeded from failAutostartRead)
+        // rejects with sensitive cargo that must never reach the page;
+        // autostartReadData stands in for a malformed backend payload.
+        if (f0.hangAutostartRead) return new Promise((resolve, reject) => parkedAutostartReads.push({resolve, reject}));
+        if (calls.failAutostartRead) return Promise.reject(Object.assign(
+          new Error('开机自启动开关暂不可用'), {code: 'autostart.unavailable', stderr: 'SENTINEL://user:token@secret.example'}));
+        return Promise.resolve(f0.autostartReadData !== undefined ? f0.autostartReadData : {enabled: autostart.enabled});
+      },
+      saveAutostart(on) {
+        autostartCalls.saves.push(on);
+        if (typeof on !== 'boolean') return Promise.reject(new Error('saveAutostart 仅接受布尔开关参数'));
+        if (f0.hangAutostartSave) return new Promise((resolve, reject) => parkedAutostartSaves.push({on, resolve, reject}));
+        if (f0.failAutostartSave) return Promise.reject(Object.assign(
+          new Error('开机自启动开关暂不可用'), {code: 'autostart.unavailable', stderr: 'SENTINEL://user:token@secret.example'}));
+        autostart.enabled = on;
+        return Promise.resolve(on);
+      }
+    };
+    if (f0.coreActions) {
+      // Synthetic pins and operations only: never route core writes to ksu.
+      const pins = window.StudioCorePins = {
+        stable:{version:'1.0',sha256:'a'.repeat(64),tarSize:1},
+        beta:{version:'3.0',sha256:'b'.repeat(64),tarSize:2},
+        builtin:{version:'2.0',sha256:'c'.repeat(64)}
+      };
+      const id = channel => ({channel,version:pins[channel].version,sha256:pins[channel].sha256});
+      coreActions.catalog = {current:id('builtin'),candidate:null,previous:id('stable'),saved:id('builtin'),available:[],checkable:false};
+      Object.assign(window.StudioBridge, {
+        readCoreCatalog() {
+          coreActions.calls.push('read');
+          return coreActions.readHook ? coreActions.readHook() : structuredClone(coreActions.catalog);
+        },
+        prepareCore(source) {
+          coreActions.calls.push('prepare:' + source);
+          coreActions.catalog.candidate = {...id(source),relation:'upgrade'};
+          coreActions.catalog.checkable = true;
+          return {source,version:pins[source].version};
+        },
+        checkCore(hash) {
+          coreActions.calls.push('check:' + hash);
+          return {mode:'built',channel:'beta',version:pins.beta.version};
+        },
+        applyCore(hash) {
+          coreActions.calls.push('apply:' + hash);
+          if (f0.failCoreApply) throw Error('SENTINEL://user:token@secret.example /private/core');
+          coreActions.catalog = {...coreActions.catalog,current:id('beta'),candidate:null,checkable:false};
+          return {sha256:hash,was:'on'};
+        }
+      });
+    }
+  }
   for (const [,src] of html.matchAll(/<script defer src="([^"]+)"/g)) {
+    // The bare source webroot home.js carries no build-time rides either,
+    // so the home routes pure-function library rides first, ahead of the
+    // presets line the build prepends before the page's own text.
+    if (src === 'home.js')
+      window.eval(fs.readFileSync(path.join(__dirname,'../src/webui/home-routes.js'),'utf8'));
+    // The bare source webroot studio.js carries no build-time rides, so the
+    // libraries it delegates to load first, in build order: the group
+    // sources checkbox helper, the policy scope pure functions, then the
+    // rules editor (its save reference guard throws on the
+    // StudioPolicyScope.candidate gate, which must load first), and the app
+    // network layer.
+    if (src === 'studio.js')
+      for (const lib of ['core-catalog.js','core-view.js','service-state.js','core-workflow.js','core-actions.js','group-sources.js','policy-scope.js','rules-editor.js','app-network.js'])
+        window.eval(fs.readFileSync(path.join(__dirname,'../src/webui',lib),'utf8'));
+    // The bare source webroot subscriptions.js carries no build-time rides
+    // either, so the libraries it rides in the build load first, in build
+    // order: the reader, the upload and the update helpers - the update
+    // module rides raw here (no Test->Studio pass: only the build brands it).
+    if (src === 'subscriptions.js')
+      for (const lib of ['subscription-reader.js','subscription-upload.js','subscription-update.js'])
+        window.eval(fs.readFileSync(path.join(__dirname,'../src/webui',lib),'utf8'));
+    // The bare source webroot whitelist.js gets the layout, logs and history view
+    // controllers prepended at the top of its own text in the build, so all
+    // ride first here too, in build order - classic-script IIFEs that keep
+    // their first instance, while the traffic wiring below only anchors in
+    // the page's own text.
+    if (src === 'whitelist.js')
+      for (const lib of ['layout.js','logs-view.js','history-view.js'])
+        window.eval(fs.readFileSync(path.join(__dirname,'../src/webui',lib),'utf8'));
     const source = traffic && src === 'whitelist.js' ? trafficWiring(fs.readFileSync(path.join(webroot,src),'utf8'))
       : fs.readFileSync(path.join(webroot,src),'utf8');
     window.eval(source);
   }
-  return { initial:true, window, elements, commands, saves, checks, confirmations, calls, trafficSockets, paint() { frames.splice(0).forEach(fn => fn()); }, denyConfirm() { allowConfirm = false; }, flushUpdates() { pendingUpdates.splice(0).forEach(flush => flush()); } };
+  return { initial:true, window, elements, commands, saves, checks, confirmations, calls, trafficSockets, firstSubRead, autostart, autostartCalls, coreCalls, coreActions,
+    releaseAutostart(ok, receipt) {
+      // Settles every parked autostart save (hangAutostartSave) exactly once:
+      // success resolves the requested boolean - or the exact receipt a test
+      // wants to stand in (a non-boolean or mismatched value) - and failure
+      // rejects with the root bridge's fixed uncertain message.
+      for (const parked of parkedAutostartSaves.splice(0))
+        ok ? parked.resolve(receipt !== undefined ? receipt : parked.on)
+          : parked.reject(Object.assign(new Error('开机自启动保存结果未知，请重新读取以确认'), {code: 'autostart.uncertain'}));
+    },
+    releaseAutostartRead(ok, data) {
+      // Settles every parked autostart status read (hangAutostartRead) exactly
+      // once: success resolves the backend value at release time - or the exact
+      // payload a test passes - and failure rejects with cargo that must never
+      // reach the page.
+      for (const parked of parkedAutostartReads.splice(0))
+        ok ? parked.resolve(data !== undefined ? data : {enabled: autostart.enabled})
+          : parked.reject(Object.assign(new Error('开机自启动开关暂不可用'), {code: 'autostart.unavailable', stderr: 'SENTINEL://user:token@secret.example'}));
+    },
+    paint() { frames.splice(0).forEach(fn => fn()); }, denyConfirm() { allowConfirm = false; }, flushUpdates() { pendingUpdates.splice(0).forEach(flush => flush()); } };
 }
 
 async function loaded(f) {
@@ -280,6 +487,267 @@ async function loaded(f) {
   assert.fail('UI did not finish loading');
 }
 
+// Bounded wait: resolves the moment cond() holds and fails loudly when it
+// never does - the same 2ms x 300 budget as loaded, never a blind sleep.
+async function waitFor(cond, what) {
+  for (let i = 0; i < 300; i++) {
+    if (cond()) return;
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  assert.fail(what);
+}
+
+// Every setTimeout turn first drains all microtasks queued before it, so a
+// bounded run of turns settles any microtask-only continuation chain - the
+// stale parked reply schedules no timers or frames of its own.
+async function drainMicrotasks() {
+  for (let i = 0; i < 10; i++) await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+const buildIdentity = 'c'.repeat(64);
+const buildVersionMeta = {version:'1.2.3', code:'123'};
+const buildVersionProp = 'version=1.2.3\nversionCode=123\n';
+test('stamped autostart match permits saving through the existing bridge', async () => {
+  const f = fixture({versionMeta:buildVersionMeta, buildMeta:buildIdentity,
+    versionProp:buildVersionProp + `studioBuildId=${buildIdentity}\n`});
+  try {
+    await loaded(f);
+    await waitFor(() => f.window.document.documentElement.dataset.studioVersionStatus === 'match', 'autostart build match');
+    f.elements['settings-tab'].click(); f.elements['core-tab'].click();
+    await waitFor(() => !f.elements['autostart-toggle'].disabled, 'autostart known');
+    const reads = f.autostartCalls.reads.length;
+    f.elements['autostart-toggle'].checked = true;
+    f.elements['autostart-toggle'].dispatchEvent(new f.window.Event('change'));
+    await drainMicrotasks();
+    assert.deepEqual(f.autostartCalls.saves, [true]);
+    assert.equal(f.autostartCalls.reads.length, reads);
+    assert.equal(f.elements['autostart-toggle'].checked, true);
+    assert.equal(f.elements['autostart-state'].textContent, '已开启');
+  } finally { f.window.happyDOM.abort(); }
+});
+
+test('stamped autostart rejects mismatched unknown pending or missing guards without writes or rechecks', async () => {
+  for (const mode of ['mismatch', 'unknown', 'pending', 'missing', 'throwing']) {
+    const f = fixture({versionMeta:buildVersionMeta, buildMeta:buildIdentity,
+      versionProp:mode === 'unknown' ? 'fail' : buildVersionProp + `studioBuildId=${mode === 'mismatch' ? 'd'.repeat(64) : buildIdentity}\n`});
+    try {
+      await loaded(f); await drainMicrotasks();
+      f.elements['settings-tab'].click(); f.elements['core-tab'].click();
+      await waitFor(() => !f.elements['autostart-toggle'].disabled, 'autostart known before rejection');
+      if (mode === 'pending') {
+        f.calls.hangVersion = true;
+        f.window.document.dispatchEvent(new f.window.Event('visibilitychange'));
+      } else if (mode === 'missing') {
+        f.window.__studioGuardConfigWrite = undefined;
+        assert.equal(f.window.eval('typeof window.__studioGuardConfigWrite'), 'undefined');
+      }
+      else if (mode === 'throwing') f.window.__studioGuardConfigWrite = () => { throw Error('SENTINEL://private'); };
+      // The IIFE captured the stamp at mount; removing it cannot bypass it.
+      if (mode === 'missing') f.window.document.querySelector('meta[name="studio-build-id"]').remove();
+      const reads = f.autostartCalls.reads.length, commands = f.commands.length;
+      f.elements['autostart-toggle'].checked = true;
+      f.elements['autostart-toggle'].dispatchEvent(new f.window.Event('change'));
+      await drainMicrotasks();
+      assert.deepEqual(f.autostartCalls.saves, [], mode);
+      assert.equal(f.autostartCalls.reads.length, reads, mode);
+      assert.equal(f.commands.length, commands, mode);
+      assert.equal(f.elements['autostart-toggle'].checked, false, mode);
+      assert.equal(f.elements['autostart-toggle'].disabled, false, mode);
+      assert.equal(f.elements['autostart-state'].textContent, '未开启', mode);
+      assert.equal(f.elements['autostart-hint'].textContent, '无法核对 WebUI 与模块版本或版本不匹配，未保存开机自启动。');
+      assert.doesNotMatch(f.elements['autostart-hint'].textContent, /SENTINEL|保存结果未知/);
+    } finally { f.window.happyDOM.abort(); }
+  }
+});
+
+function assertIdentityBlocked(f, uncertain = false) {
+  const before = f.commands.length;
+  assert.throws(() => f.window.__studioGuardConfigWrite('保存配置'), error => {
+    assert.equal(error.studioVersionBlocked, true);
+    assert.match(error.message, uncertain ? /尚未确认/ : /不一致/);
+    if (uncertain) assert.doesNotMatch(error.message, /不一致/);
+    assert.ok(!error.message.includes(buildIdentity));
+    assert.doesNotMatch(error.message, /SENTINEL|Synthetic|studioBuildId/);
+    return true;
+  });
+  assert.equal(f.commands.length, before, 'the write guard issues no command');
+}
+
+test('build identity match permits writes without exposing the identity', async () => {
+  const f = fixture({versionMeta:buildVersionMeta, buildMeta:buildIdentity,
+    versionProp:buildVersionProp + `studioBuildId=${buildIdentity}\n`});
+  try {
+    await loaded(f);
+    await waitFor(() => f.window.document.documentElement.dataset.studioVersionStatus === 'match', 'build match');
+    assert.doesNotThrow(() => f.window.__studioGuardConfigWrite('保存配置'));
+    f.elements['clear-visible'].click();
+    await f.elements['apps-save'].fire('click');
+    assert.ok(f.saves.length > 0, 'a matched build may save its app draft');
+    assert.ok(!f.window.document.body.textContent.includes(buildIdentity));
+  } finally { f.window.happyDOM.abort(); }
+});
+
+test('same version with a different or missing module build identity refuses writes', async () => {
+  for (const suffix of [`studioBuildId=${'d'.repeat(64)}\n`, '']) {
+    const f = fixture({versionMeta:buildVersionMeta, buildMeta:buildIdentity,
+      versionProp:buildVersionProp + suffix});
+    try {
+      await loaded(f);
+      await waitFor(() => f.window.document.documentElement.dataset.studioVersionStatus === 'mismatch', 'build mismatch');
+      assertIdentityBlocked(f);
+      f.elements['clear-visible'].click();
+      await f.elements['apps-save'].fire('click');
+      assert.equal(f.saves.length, 0);
+      assert.ok(!f.elements['apps-dirty'].hidden, 'blocked writes keep the draft');
+      assert.ok(!f.window.document.body.textContent.includes(buildIdentity));
+    } finally { f.window.happyDOM.abort(); }
+  }
+});
+
+test('duplicate invalid or unreadable module build identities remain unknown and refuse writes', async () => {
+  for (const versionProp of [
+    buildVersionProp + `studioBuildId=${buildIdentity}\nstudioBuildId=${buildIdentity}\n`,
+    buildVersionProp + 'studioBuildId=BAD-SENTINEL\n',
+    buildVersionProp + `studioBuildId=${'c'.repeat(63)}\n`,
+    buildVersionProp + `studioBuildId=${'C'.repeat(64)}\n`,
+    'fail',
+  ]) {
+    const f = fixture({versionMeta:buildVersionMeta, buildMeta:buildIdentity, versionProp});
+    try {
+      await loaded(f); await drainMicrotasks();
+      assert.equal(f.window.document.documentElement.dataset.studioVersionStatus, 'unknown');
+      assertIdentityBlocked(f, true);
+      f.elements['clear-visible'].click();
+      await f.elements['apps-save'].fire('click');
+      assert.equal(f.saves.length, 0);
+      assert.ok(!f.elements['apps-dirty'].hidden);
+      assert.doesNotMatch(f.window.document.body.textContent, /BAD-SENTINEL|Synthetic prop failure/);
+    } finally { f.window.happyDOM.abort(); }
+  }
+});
+
+test('duplicate or malformed build metas refuse writes without a legacy downgrade', async () => {
+  const head = '<meta name="studio-version" content="1.2.3"><meta name="studio-version-code" content="123">';
+  for (const versionHead of [
+    head + `<meta name="studio-build-id" content="${buildIdentity}"><meta name="studio-build-id" content="${buildIdentity}">`,
+    head + '<meta name="studio-build-id" content="BAD-SENTINEL">',
+  ]) {
+    const f = fixture({versionHead, versionProp:buildVersionProp + `studioBuildId=${buildIdentity}\n`});
+    try {
+      await loaded(f); await drainMicrotasks();
+      assert.equal(f.window.document.documentElement.dataset.studioVersionStatus, 'unknown');
+      assertIdentityBlocked(f, true);
+      assert.equal(f.calls.versionReads || 0, 0, 'bad metas fail before the bridge');
+      assert.doesNotMatch(f.window.document.body.textContent, /BAD-SENTINEL/);
+    } finally { f.window.happyDOM.abort(); }
+  }
+});
+
+test('build identity initial and foreground probes block writes until confirmed and meta removal cannot downgrade', async () => {
+  const f = fixture({versionMeta:buildVersionMeta, buildMeta:buildIdentity, hangVersion:true,
+    versionProp:buildVersionProp + `studioBuildId=${buildIdentity}\n`});
+  try {
+    await loaded(f);
+    assertIdentityBlocked(f, true);
+    f.flushUpdates();
+    await waitFor(() => f.window.document.documentElement.dataset.studioVersionStatus === 'match', 'initial build match');
+    assert.doesNotThrow(() => f.window.__studioGuardConfigWrite());
+    const document = f.window.document;
+    Object.defineProperty(document, 'hidden', {configurable:true, get:()=>true});
+    document.dispatchEvent(new f.window.Event('visibilitychange'));
+    Object.defineProperty(document, 'hidden', {configurable:true, get:()=>false});
+    const reads = f.calls.versionReads;
+    document.dispatchEvent(new f.window.Event('visibilitychange'));
+    assert.equal(f.calls.versionReads, reads + 1);
+    assertIdentityBlocked(f, true);
+    f.elements['clear-visible'].click();
+    await f.elements['apps-save'].fire('click');
+    assert.equal(f.saves.length, 0);
+    assert.ok(!f.elements['apps-dirty'].hidden);
+    f.flushUpdates();
+    await drainMicrotasks();
+    assert.doesNotThrow(() => f.window.__studioGuardConfigWrite());
+    document.querySelector('meta[name="studio-build-id"]').remove();
+    document.dispatchEvent(new f.window.Event('visibilitychange'));
+    await drainMicrotasks();
+    assert.equal(document.documentElement.dataset.studioVersionStatus, 'unknown');
+    assertIdentityBlocked(f, true);
+    assert.equal(f.saves.length, 0);
+  } finally { f.window.happyDOM.abort(); }
+});
+
+async function readyCoreActions(f) {
+  await loaded(f);
+  assert.deepEqual(f.coreActions.calls, []);
+  f.elements['settings-tab'].click();
+  await drainMicrotasks();
+  assert.deepEqual(f.coreActions.calls, []);
+  f.elements['core-tab'].click();
+  await waitFor(() => !f.elements['core-stage'].disabled, 'core catalog entry');
+  assert.deepEqual(f.coreActions.calls, ['read']);
+  f.elements['core-source'].value = 'beta';
+  f.elements['core-stage'].click();
+  await waitFor(() => !f.elements['core-check'].disabled, 'candidate prepared');
+  assert.match(f.elements['core-feedback'].textContent, /准备成功/);
+  f.elements['core-check'].click();
+  await waitFor(() => !f.elements['core-apply'].disabled, 'candidate checked');
+}
+
+test('bare page core actions are lazy, simulated apply rechecks catalog/service and invalidates only identity', async () => {
+  const f = fixture({coreActions:true});
+  try {
+    await readyCoreActions(f);
+    const commands = f.commands.slice(), saves = f.saves.slice(), checks = f.checks.slice();
+    const identityReads = f.coreCalls.slice(), autostartReads = f.autostartCalls.reads.slice();
+    f.elements.search.value = 'core draft sentinel';
+    f.elements['core-apply'].click();
+    await waitFor(() => /切换成功/.test(f.elements['core-feedback'].textContent), 'core applied');
+    const hash = f.window.StudioCorePins.beta.sha256;
+    assert.deepEqual(f.coreActions.calls, ['read','prepare:beta','read','check:' + hash,'read','read','apply:' + hash,'read','service.status']);
+    assert.equal(f.confirmations.length, 1);
+    assert.ok(f.confirmations[0].includes(hash));
+    assert.equal(f.elements['core-current'].textContent, '测试版 3.0');
+    assert.equal(f.elements['core-identity-current'].textContent, '未确认，请刷新。');
+    assert.deepEqual(f.coreCalls, identityReads);
+    assert.deepEqual(f.autostartCalls.reads, autostartReads);
+    assert.deepEqual(f.autostartCalls.saves, []);
+    assert.deepEqual(f.commands, commands); assert.deepEqual(f.saves, saves); assert.deepEqual(f.checks, checks);
+    assert.equal(f.elements.search.value, 'core draft sentinel');
+  } finally { await f.window.happyDOM.close(); }
+});
+
+for (const mode of ['cancel', 'leave', 'late', 'error']) test('bare page core actions fail closed: ' + mode, async () => {
+  const f = fixture({coreActions:true,failCoreApply:mode === 'error'});
+  try {
+    await readyCoreActions(f);
+    const commands = f.commands.slice();
+    if (mode === 'cancel') f.denyConfirm();
+    if (mode === 'leave') f.window.confirm = text => {
+      f.confirmations.push(text); f.elements['settings-back'].click(); return true;
+    };
+    let release;
+    if (mode === 'late') f.coreActions.readHook = () => new Promise(resolve => { release = resolve; });
+    f.elements['core-apply'].click();
+    if (mode === 'late') {
+      await waitFor(() => !!release, 'preconfirmation read parked');
+      f.elements['settings-back'].click();
+      release(structuredClone(f.coreActions.catalog));
+    }
+    await drainMicrotasks();
+    assert.equal(f.coreActions.calls.filter(c => c.startsWith('apply:')).length, mode === 'error' ? 1 : 0);
+    if (mode === 'cancel') assert.match(f.elements['core-feedback'].textContent, /已取消/);
+    if (mode === 'error') assert.match(f.elements['core-feedback'].textContent, /结果未确认/);
+    if (mode === 'leave' || mode === 'late') {
+      assert.equal(f.elements['core-candidate-hash'].textContent, '尚未读取');
+      assert.equal(f.elements['core-apply'].disabled, true);
+    }
+    assert.ok(!f.window.document.body.textContent.includes('SENTINEL://'));
+    assert.ok(!f.window.document.body.textContent.includes('/private/core'));
+    assert.deepEqual(f.commands, commands);
+    assert.deepEqual(f.autostartCalls.saves, []);
+  } finally { await f.window.happyDOM.close(); }
+});
+
 test('overview reads and saves shared settings via the shell bridge', async()=>{
   const f=fixture(); await loaded(f); const e=f.elements;
   await e['overview-tab'].fire('click');
@@ -288,6 +756,374 @@ test('overview reads and saves shared settings via the shell bridge', async()=>{
   toggle.checked=true; await toggle.fire('change');
   assert.equal(f.calls.shared,true);
   assert.ok(toggle.checked && !toggle.disabled);
+});
+
+async function enterCore(f) {
+  await loaded(f);
+  f.elements['settings-tab'].click();
+  f.elements['core-tab'].click();
+  await drainMicrotasks();
+}
+async function enterHistory(f) {
+  await loaded(f);
+  f.elements['settings-tab'].click();
+  f.elements['history-tab'].click();
+}
+
+test('settings routes reuse existing panels and preserve pending edits and focus', async()=>{
+  const f=fixture(), e=f.elements, doc=f.window.document;
+  const shortcuts=[...e['overview-shortcuts'].querySelectorAll('button')];
+  assert.deepEqual(shortcuts.map(b=>b.dataset.open),['apps-editor','logs-view']);
+  for (const button of [...shortcuts, e['settings-back'], e['settings-tab'], ...e['settings-menu'].children]) {
+    assert.ok(button.disabled);
+    button.click();
+  }
+  assert.deepEqual(f.autostartCalls.reads,[]);
+  await loaded(f);
+  const apps=e['apps-panel'];
+  e['clear-visible'].click();
+  await waitFor(()=>!e['settings-dirty'].hidden,'pending edits visible in dock');
+  e['overview-tab'].click();
+  shortcuts[0].click();
+  assert.ok(!apps.hidden && !e['apps-dirty'].hidden && !e['apps-help'].hidden);
+  assert.equal(doc.activeElement.id,'settings-back');
+  assert.equal(doc.querySelector('nav [aria-pressed=true]').id,'settings-tab');
+  assert.deepEqual(f.autostartCalls.reads,[]);
+  e['settings-back'].click();
+  assert.equal(doc.activeElement.id,'apps-tab');
+  assert.ok(!e['settings-panel'].hidden && e['settings-back'].hidden && e['apps-help'].hidden);
+  assert.deepEqual([...e['settings-menu'].children].map(b=>b.id),['apps-tab','rules-tab','home-tab','network-tab','core-tab','logs-tab','history-tab','about-tab']);
+  e['apps-tab'].click();
+  assert.ok(e['apps-panel']===apps && !apps.hidden && !e['apps-dirty'].hidden);
+  e['overview-tab'].click();
+  shortcuts[1].click();
+  assert.ok(!e['logs-panel'].hidden && !e['logs-help'].hidden && e.reload.hidden);
+  e['settings-back'].click();
+  assert.ok(e['logs-panel'].hidden && e['logs-help'].hidden && !e.reload.hidden);
+  assert.equal(doc.activeElement.id,'logs-tab');
+  await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.reads,[]);
+  const entry=e['core-tab'], panel=doc.getElementById(entry.getAttribute('aria-controls'));
+  const link=e['core-panel'], href=link.href;
+  assert.equal(link.tagName,'A');
+  assert.ok(!link.hidden && !link.inert && panel.hidden && panel.contains(e['autostart-toggle']));
+  assert.equal(entry.textContent,'核心管理');
+  entry.click();
+  assert.ok(!panel.hidden && !panel.inert && e['settings-panel'].hidden && !e['settings-back'].hidden);
+  assert.equal(doc.activeElement.id,'settings-back');
+  assert.equal(doc.querySelector('nav [aria-pressed=true]').id,'settings-tab');
+  assert.ok(!link.hidden && !link.inert && link.href===href);
+  await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status']);
+  assert.equal(doc.querySelectorAll('#autostart-toggle').length,1);
+  e['settings-back'].click();
+  assert.ok(panel.hidden && !e['settings-panel'].hidden && e['settings-back'].hidden);
+  assert.equal(doc.activeElement,entry);
+  assert.ok(!link.hidden && !link.inert && link.href===href);
+  e['autostart-toggle'].checked=true;
+  await e['autostart-toggle'].fire('change');
+  assert.ok(!e['autostart-toggle'].checked);
+  assert.deepEqual(f.autostartCalls.saves,[]);
+  e['overview-tab'].click();
+  e['autostart-toggle'].checked=true;
+  await e['autostart-toggle'].fire('change');
+  assert.deepEqual(f.autostartCalls.saves,[]);
+});
+
+test('the boot autostart toggle reads once on first entry and shows the state', async()=>{
+  for (const enabled of [true,false]) {
+    const f=fixture({autostart:enabled}); await loaded(f); const e=f.elements, box=e['autostart-toggle'];
+    await e['overview-tab'].fire('click');
+    assert.deepEqual(f.autostartCalls.reads,[]);
+    assert.ok(!e['settings-panel'].contains(box) && box.disabled);
+    e['settings-tab'].click();
+    e['core-tab'].click();
+    await drainMicrotasks();
+    // First entry into the core management panel reads exactly once.
+    assert.deepEqual(f.autostartCalls.reads,['autostart.status']);
+    assert.equal(box.checked,enabled);
+    assert.ok(!box.disabled);
+    assert.equal(e['autostart-state'].textContent,enabled?'已开启':'未开启');
+    assert.ok(e['autostart-hint'].hidden);
+    // Later core management entries never re-read: the first entry alone owns it.
+    e['settings-back'].click();
+    e['apps-tab'].click();
+    e['settings-tab'].click();
+    e['core-tab'].click();
+    assert.deepEqual(f.autostartCalls.reads,['autostart.status']);
+  }
+});
+
+test('autostart flips save once each way and report fixed notices, never confirms', async()=>{
+  const f=fixture(); await enterCore(f); const e=f.elements, box=e['autostart-toggle'];
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  box.checked=true; await box.fire('change'); await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.saves,[true]);
+  assert.ok(box.checked && !box.disabled);
+  assert.equal(e['autostart-state'].textContent,'已开启');
+  assert.equal(e['autostart-hint'].textContent,'开机自启动已开启。');
+  assert.ok(!e['autostart-hint'].hidden && !e['autostart-hint'].classList.contains('error'));
+  box.checked=false; await box.fire('change'); await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.saves,[true,false]);
+  assert.ok(!box.checked && !box.disabled);
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  assert.equal(e['autostart-hint'].textContent,'开机自启动已关闭。');
+  assert.equal(f.confirmations.length,0);  // no confirm dialog on either flip
+});
+
+test('a failed autostart save rolls the box back and shows only the fixed message', async()=>{
+  const f=fixture({failAutostartSave:true}); await enterCore(f); const e=f.elements, box=e['autostart-toggle'];
+  box.checked=true; await box.fire('change'); await drainMicrotasks();
+  // One request, no retry, and the box reverts to its pre-flip state.
+  assert.deepEqual(f.autostartCalls.saves,[true]);
+  assert.ok(!box.checked && !box.disabled);
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  assert.equal(e['autostart-hint'].textContent,'开机自启动开关暂不可用。');
+  assert.ok(e['autostart-hint'].classList.contains('error'));
+  // Only err.message is shown: the rejection's other cargo never reaches the page.
+  assert.ok(!f.window.document.body.textContent.includes('SENTINEL'));
+  assert.ok(!f.window.document.body.textContent.includes('user:token'));
+  assert.ok(!f.window.document.body.textContent.includes('autostart.unavailable'));
+  assert.equal(f.confirmations.length,0);
+});
+
+test('autostart flips never overlap: a pending save ignores later clicks', async()=>{
+  const f=fixture({hangAutostartSave:true}); await enterCore(f); const e=f.elements, box=e['autostart-toggle'];
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  box.checked=true;
+  const task=box.fire('change');
+  // The single request went out synchronously and the box locked at once.
+  assert.deepEqual(f.autostartCalls.saves,[true]);
+  assert.ok(box.disabled);
+  // A second flip while the save is still in flight is ignored outright.
+  box.checked=false; box.dispatchEvent(new f.window.Event('change'));
+  assert.deepEqual(f.autostartCalls.saves,[true]);
+  assert.ok(box.checked);  // rolled back to the in-flight state
+  f.releaseAutostart(true);
+  await task; await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.saves,[true]);  // still exactly one request
+  assert.ok(box.checked && !box.disabled);
+  assert.equal(e['autostart-state'].textContent,'已开启');
+  assert.equal(e['autostart-hint'].textContent,'开机自启动已开启。');
+});
+
+test('a failed autostart status read stays silent and keeps the toggle locked', async()=>{
+  const f=fixture({failAutostartRead:true}); await enterCore(f); const e=f.elements;
+  await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status']);
+  assert.ok(e['autostart-toggle'].disabled);           // never unlocked without a state
+  assert.ok(!e['autostart-toggle'].checked);
+  assert.equal(e['autostart-state'].textContent,'未知'); // honest unknown, never guessed
+  assert.ok(e['autostart-hint'].hidden);                // silent: nothing surfaced
+  assert.ok(!f.window.document.body.textContent.includes('SENTINEL'));
+  assert.ok(!f.window.document.body.textContent.includes('user:token'));
+  assert.equal(f.autostartCalls.saves.length,0);
+});
+
+test('a failed first autostart read retries on the next core management entry', async()=>{
+  const f=fixture({failAutostartRead:true}); await enterCore(f); const e=f.elements;
+  await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status']);
+  assert.ok(e['autostart-toggle'].disabled);
+  assert.equal(e['autostart-state'].textContent,'未知');
+  assert.ok(e['autostart-hint'].hidden);
+  // The state stays unknown, so re-entering core management reads once more -
+  // and this time the value lands and unlocks the box.
+  f.calls.failAutostartRead=false;
+  const reads=f.autostartCalls.reads.length;
+  e['settings-back'].click();
+  await drainMicrotasks();
+  assert.equal(f.autostartCalls.reads.length,reads);
+  e['apps-tab'].click();
+  e['settings-tab'].click();
+  e['core-tab'].click();
+  await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status','autostart.status']);
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  assert.ok(!e['autostart-toggle'].checked && !e['autostart-toggle'].disabled);
+  assert.ok(e['autostart-hint'].hidden);
+});
+
+test('an in-flight autostart read is never duplicated by re-entering core management', async()=>{
+  const f=fixture({hangAutostartRead:true}); await enterCore(f); const e=f.elements;
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status']);  // one read went out
+  assert.ok(e['autostart-toggle'].disabled);
+  assert.equal(e['autostart-state'].textContent,'未知');
+  e['settings-back'].click();
+  e['apps-tab'].click();
+  e['settings-tab'].click();
+  e['core-tab'].click();
+  e['settings-back'].click();
+  e['apps-tab'].click();
+  e['settings-tab'].click();
+  e['core-tab'].click();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status']);  // single flight
+  f.releaseAutostartRead(true);
+  await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status']);
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  assert.ok(!e['autostart-toggle'].disabled);
+});
+
+test('an uncertain autostart save shows unknown, rechecks once and lands the new value', async()=>{
+  const f=fixture({hangAutostartSave:true, hangAutostartRead:true}); await enterCore(f);
+  const e=f.elements, box=e['autostart-toggle'];
+  f.releaseAutostartRead(true); await drainMicrotasks();          // the first read lands
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  box.checked=true; const task=box.fire('change');
+  assert.deepEqual(f.autostartCalls.saves,[true]);
+  f.autostart.enabled=true;                                       // the write actually landed
+  f.releaseAutostart(false);                                      // ...but the receipt is uncertain
+  await task; await drainMicrotasks();
+  // Unknown at once, box locked, exactly one read-only recheck, no rewrite.
+  assert.equal(e['autostart-state'].textContent,'未知');
+  assert.ok(box.disabled && !box.checked);
+  assert.equal(e['autostart-hint'].textContent,'开机自启动保存结果未知，请重新读取以确认。');
+  assert.ok(!e['autostart-hint'].hidden && e['autostart-hint'].classList.contains('error'));
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status','autostart.status']);
+  assert.deepEqual(f.autostartCalls.saves,[true]);
+  // Re-entering while the recheck is in flight never duplicates it.
+  e['settings-back'].click();
+  e['apps-tab'].click();
+  e['settings-tab'].click();
+  e['core-tab'].click();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status','autostart.status']);
+  assert.deepEqual(f.autostartCalls.saves,[true]);
+  // The recheck shows the backend truth and clears the stale hint.
+  f.releaseAutostartRead(true);
+  await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'已开启');
+  assert.ok(box.checked && !box.disabled);
+  assert.ok(e['autostart-hint'].hidden);
+  assert.deepEqual(f.autostartCalls.saves,[true]);                // still never rewrote
+});
+
+test('an uncertain autostart save that never landed rechecks back to the old value', async()=>{
+  const f=fixture({hangAutostartSave:true, hangAutostartRead:true}); await enterCore(f);
+  const e=f.elements, box=e['autostart-toggle'];
+  f.releaseAutostartRead(true); await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  box.checked=true; const task=box.fire('change');
+  f.releaseAutostart(false);                                      // uncertain, backend untouched
+  await task; await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'未知');
+  assert.ok(box.disabled && !box.checked);
+  assert.equal(e['autostart-hint'].textContent,'开机自启动保存结果未知，请重新读取以确认。');
+  // A flip while the state is unknown (recheck still in flight) never sends
+  // anything: the box rolls back to the unknown display.
+  box.checked=true; box.dispatchEvent(new f.window.Event('change'));
+  assert.ok(!box.checked);
+  assert.deepEqual(f.autostartCalls.saves,[true]);
+  f.releaseAutostartRead(true);
+  await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'未开启');         // the old confirmed value
+  assert.ok(!box.checked && !box.disabled);
+  assert.ok(e['autostart-hint'].hidden);                          // the stale hint retired
+  assert.deepEqual(f.autostartCalls.saves,[true]);                // never rewrote
+});
+
+test('a failed autostart recheck keeps the unknown and the next entry reads again', async()=>{
+  const f=fixture({hangAutostartSave:true}); await enterCore(f); const e=f.elements, box=e['autostart-toggle'];
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  box.checked=true; const task=box.fire('change');
+  f.calls.failAutostartRead=true;                                 // the recheck will fail
+  f.releaseAutostart(false);
+  await task; await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'未知');
+  assert.ok(box.disabled && !box.checked);
+  assert.equal(e['autostart-hint'].textContent,'开机自启动保存结果未知，请重新读取以确认。');
+  assert.ok(!e['autostart-hint'].hidden);
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status','autostart.status']);
+  assert.deepEqual(f.autostartCalls.saves,[true]);                // no automatic rewrite
+  // Still unknown: re-entering core management reads once more, and this time
+  // the value lands, retires the stale hint and unlocks the box.
+  f.calls.failAutostartRead=false;
+  const reads=f.autostartCalls.reads.length;
+  e['settings-back'].click();
+  await drainMicrotasks();
+  assert.equal(f.autostartCalls.reads.length,reads);
+  e['apps-tab'].click();
+  e['settings-tab'].click();
+  e['core-tab'].click();
+  await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status','autostart.status','autostart.status']);
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  assert.ok(!box.checked && !box.disabled);
+  assert.ok(e['autostart-hint'].hidden);
+  assert.deepEqual(f.autostartCalls.saves,[true]);
+});
+
+test('a malformed autostart status payload never counts as a known state', async()=>{
+  const f=fixture({autostartReadData:{enabled:'on'}}); await enterCore(f); const e=f.elements;
+  await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status']);
+  assert.equal(e['autostart-state'].textContent,'未知');          // a string is not a state
+  assert.ok(e['autostart-toggle'].disabled && !e['autostart-toggle'].checked);
+  assert.ok(e['autostart-hint'].hidden);                          // silent, like any failed read
+  assert.equal(f.autostartCalls.saves.length,0);
+  // Re-entering reads again - a malformed value is never cached as known.
+  e['settings-back'].click();
+  e['apps-tab'].click();
+  e['settings-tab'].click();
+  e['core-tab'].click();
+  await drainMicrotasks();
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status','autostart.status']);
+  assert.equal(e['autostart-state'].textContent,'未知');
+  assert.ok(e['autostart-toggle'].disabled);
+  assert.equal(f.autostartCalls.saves.length,0);
+});
+
+test('an autostart save receipt that is not the requested boolean is a result unknown', async()=>{
+  const f=fixture({hangAutostartSave:true, hangAutostartRead:true}); await enterCore(f);
+  const e=f.elements, box=e['autostart-toggle'];
+  f.releaseAutostartRead(true); await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'未开启');
+  // Truthy cargo instead of the requested boolean: never a success.
+  box.checked=true; let task=box.fire('change');
+  f.releaseAutostart(true,'on');
+  await task; await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'未知');
+  assert.ok(box.disabled && !box.checked);
+  assert.equal(e['autostart-hint'].textContent,'开机自启动保存结果未知，请重新读取以确认。');
+  f.releaseAutostartRead(true);
+  await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'未开启');         // backend truth, hint retired
+  assert.ok(!box.checked && !box.disabled);
+  assert.ok(e['autostart-hint'].hidden);
+  // A mismatched boolean receipt is just as unverifiable.
+  box.checked=true; task=box.fire('change');
+  f.releaseAutostart(true,false);
+  await task; await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'未知');
+  assert.ok(box.disabled && !box.checked);
+  assert.equal(e['autostart-hint'].textContent,'开机自启动保存结果未知，请重新读取以确认。');
+  f.releaseAutostartRead(true,{enabled:true});
+  await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'已开启');
+  assert.ok(box.checked && !box.disabled);
+  assert.ok(e['autostart-hint'].hidden);
+  assert.deepEqual(f.autostartCalls.saves,[true,true]);            // exactly the two requests
+});
+
+test('without a usable bridge the autostart read stays silent, unknown and locked', async()=>{
+  const f=fixture({bridge:'none'}); await enterCore(f); const e=f.elements;
+  await drainMicrotasks();
+  assert.ok(e['autostart-toggle'].disabled && !e['autostart-toggle'].checked);
+  assert.equal(e['autostart-state'].textContent,'未知');
+  assert.ok(e['autostart-hint'].hidden);                           // nothing surfaced
+  assert.equal(f.autostartCalls.saves.length,0);                   // nothing was ever requested
+  assert.ok(!f.window.document.body.textContent.includes('SENTINEL'));
+  // Removing the bridge entirely keeps the same silent unknown on re-entry.
+  delete f.window.StudioBridge;
+  e['settings-back'].click();
+  e['apps-tab'].click();
+  e['settings-tab'].click();
+  e['core-tab'].click();
+  await drainMicrotasks();
+  assert.equal(e['autostart-state'].textContent,'未知');
+  assert.ok(e['autostart-toggle'].disabled);
+  assert.ok(e['autostart-hint'].hidden);
+  assert.equal(f.autostartCalls.saves.length,0);
 });
 
 test('package validation rejects non-array, duplicates and shell syntax', () => {
@@ -428,6 +1264,71 @@ test('a stale update reply never overwrites the next target page',async()=>{
   assert.doesNotMatch(e['sub-message'].textContent,/核心已更新/);
 });
 
+// The parked-read scenarios share one body: the first custom-target
+// subscriptions read hangs (the mock parks its reply), the page survives
+// two target switches - each read really addressed its own target and
+// rendered its own fresh list - and only then does the caller release the
+// parked reply and observe the settled page.
+async function parkedCustomReadScenario() {
+  const first=[{tag:'机场A·旧custom',file:'a.json',update_interval:'24h',enabled:true,loaded:true}];
+  const second=[{tag:'机场B·defaults',file:'b.json',update_interval:'12h',enabled:true,loaded:true}];
+  const third=[{tag:'机场C·新custom',file:'c.json',update_interval:'6h',enabled:true,loaded:true}];
+  const f=fixture({hangFirstSubRead:true}); await loaded(f); const e=f.elements;
+  // A native click only: fire() bounded-waits for the entry read to settle,
+  // but this read must stay pending - nothing rendered yet.
+  f.calls.items=first; e['subscriptions-tab'].click();
+  await waitFor(()=>f.firstSubRead.captured,'the first custom subscriptions read was never parked');
+  assert.equal(e['sub-message'].textContent,'正在读取配置…');
+  assert.equal(e['sub-items'].textContent,'');
+  // The parked capture is the reply of that very moment: the first list.
+  assert.deepEqual(JSON.parse(f.firstSubRead.captured.output).items.map(i=>i.tag),['机场A·旧custom']);
+  f.calls.items=second;
+  e.target.value='defaults'; await e.target.fire('change');
+  await waitFor(()=>e['sub-items'].textContent.includes('机场B·defaults'),'the defaults list never rendered');
+  assert.match(e['sub-mode-summary'].textContent,/编辑目标：默认模板订阅来源/);
+  f.calls.items=third;
+  e.target.value='custom'; await e.target.fire('change');
+  await waitFor(()=>e['sub-items'].textContent.includes('机场C·新custom'),'the latest custom list never rendered');
+  assert.match(e['sub-mode-summary'].textContent,/编辑目标：用户配置订阅来源/);
+  const readTargets=()=>f.commands.filter(c=>c.includes("subscriptions.sh' 'read'"))
+    .map(c=>c.match(/'read' '(custom|defaults)'/)[1]);
+  assert.deepEqual(readTargets(),['custom','defaults','custom']);
+  return { f, e, readTargets };
+}
+
+test('a parked early custom read released as an old success never disturbs the newest page',async()=>{
+  const {f,e,readTargets}=await parkedCustomReadScenario();
+  const notice=e['sub-message'].textContent;
+  f.firstSubRead.release(true);
+  await drainMicrotasks();
+  // The stale old success repaints nothing: the newest list and the notice
+  // survive untouched, the parked first list never backfills anywhere,
+  // and the page never re-reads on its own.
+  assert.ok(e['sub-items'].textContent.includes('机场C·新custom'));
+  assert.ok(!e['sub-items'].textContent.includes('机场A·旧custom')&&!e['sub-items'].textContent.includes('机场B·defaults'));
+  assert.equal(e['sub-message'].textContent,notice);
+  assert.ok(!f.window.document.body.textContent.includes('机场A·旧custom'));
+  assert.deepEqual(readTargets(),['custom','defaults','custom']);
+});
+
+test('a parked early custom read released as an old failure stays silent and never retries',async()=>{
+  const {f,e,readTargets}=await parkedCustomReadScenario();
+  const notice=e['sub-message'].textContent;
+  f.firstSubRead.release(false);
+  await drainMicrotasks();
+  // The stale old failure keeps the newest list and never overwrites the
+  // notice with the reading-failure text...
+  assert.ok(e['sub-items'].textContent.includes('机场C·新custom'));
+  assert.equal(e['sub-message'].textContent,notice);
+  assert.doesNotMatch(e['sub-message'].textContent,/读取失败/);
+  // ...it must not fall back to an extra complete request either, and the
+  // sensitive sentinel never reaches the DOM.
+  assert.equal(f.commands.filter(c=>c.includes("'complete'")).length,0,'a stale failure must not fall back to a complete read');
+  assert.ok(!f.window.document.body.textContent.includes('SENTINEL'));
+  assert.ok(!f.window.document.body.textContent.includes('user:token'));
+  assert.deepEqual(readTargets(),['custom','defaults','custom']);
+});
+
 test('mode notices state manifest priority, corruption and the independent fallback',async()=>{
   const f=fixture(); await loaded(f); const e=f.elements;
   f.calls.mode='primary'; await e['subscriptions-tab'].fire('click');
@@ -563,8 +1464,10 @@ test('full and fragment import helps state the exact takeover rules',async()=>{
   assert.match(e['sub-full-help'].textContent,/仅导入可信的独立 JSON/);
   assert.match(e['sub-full-help'].textContent,/config\/config\.json/);
   assert.match(e['sub-full-help'].textContent,/不叠加/);
+  assert.match(e['sub-full-help'].textContent,/完整配置生效时，页面设置的指定应用分流和回家路由不生效。$/);
   e['sub-full'].checked=false; e['sub-fragment'].checked=true; await e['sub-fragment'].fire('change');
   assert.ok(!e['sub-fragment-help'].hidden);
+  assert.match(e['sub-fragment-help'].textContent,/^首次使用，先添加订阅或导入本地节点，再导入应用和回家路由设置。/);
   assert.match(e['sub-fragment-help'].textContent,/按原文件名替换同名文件/);
   assert.match(e['sub-fragment-help'].textContent,/providers\.json 非空时优先于订阅来源、不合并/);
   // The detailed rules, every filename and the relative-path note ride in the help chapter.
@@ -618,10 +1521,11 @@ test('custom configuration local files use inventory tags, not arbitrary paths',
 
 test('subscription uploads preserve independent drafts, chunk Unicode safely, and hide inactive updates', async()=>{
   const f=fixture(); await loaded(f); const e=f.elements;
-  group(e); await e['rules-tab'].fire('click'); e['home-add'].click();
-  assert.equal(e['home-panel'].closest('#rules-panel'),e['rules-panel']);
+  group(e); await e['home-tab'].fire('click'); e['home-add'].click();
+  assert.equal(e['home-panel'].parentElement,e['rules-panel'].parentElement);
+  assert.ok(!e['home-panel'].hidden && e['rules-panel'].hidden);
   await e['subscriptions-tab'].fire('click');
-  assert.equal(e['subscriptions-tab'].parentElement.children.length,6);
+  assert.equal(e['subscriptions-tab'].parentElement.children.length,4);
   const body='# '+ '中文'.repeat(10000)+'\nproxies: []';
   e['sub-manual'].open=true; e['sub-name'].value='测试'; e['sub-text'].value=body;
   await e['sub-add'].fire('click');
@@ -738,6 +1642,40 @@ test('matched count scopes bulk buttons to every filtered result; empty state re
   assert.equal(e['visible-count'].textContent, '匹配 1 项 · 已选 121 / 122');
   await e['clear-visible'].fire('click');
   assert.equal(e['visible-count'].textContent, '匹配 1 项 · 已选 120 / 122');
+});
+
+test('overview active policy and node source', async () => {
+  const f=fixture(); await loaded(f); const e=f.elements;
+  async function state(reply, title) {
+    f.calls.runtime=reply;
+    await e['refresh-status'].fire('click'); await loaded(f);
+    assert.equal(e.runtime.querySelector('.rt-main').textContent,title,reply);
+  }
+  for (const [policy,label] of [['builtin','内置策略规则'],['user','用户策略规则']]) {
+    for (const [status,nodes] of [['running','用户节点'],['running_default_providers','兜底节点']]) {
+      await state(`on ${status} 28 15 10 0 policy=${policy} source=web:4`,
+        `运行中 · ${label} · ${nodes}`);
+      assert.equal(e.runtime.children.length,3);
+      assert.equal(e.runtime.querySelector('.rt-cost').textContent,'上次启动耗时 2.8 秒');
+      assert.equal(e.runtime.children[1].textContent,'节点来源：订阅页 · 已加载 4 个');
+      assert.equal(e.runtime.children[2].textContent,'构建与检查 1.5 秒 · 启动 1.0 秒');
+      assert.equal(e['sub-live'].textContent,'当前生效的 Providers：用户模板 · '+
+        (status==='running'?'用户节点':'默认节点兜底')+'（订阅页导入 4 个）');
+    }
+    await state(`on running 0 0 0 0 source=complete policy=${policy}`,'运行中 · 完整 Sing-box 配置');
+    await state(`on setup 0 0 0 0 policy=${policy}`,'运行中 · 初始化模式 · 代理分组已阻断');
+    assert.ok(!e['fallback-hint'].hidden);
+    await state(`on fallback 0 0 0 0 policy=${policy}`,'运行中 · 默认配置 · 用户节点');
+    await state(`on default 0 0 0 0 policy=${policy}`,'运行中 · 完整默认配置');
+    await state(`off running 0 0 0 0 policy=${policy}`,'已停止');
+    await state(`recovering running 0 0 0 0 policy=${policy}`,'守护进程运行中 · 用户配置');
+  }
+  for (const fields of ['', 'policy=', 'policy=unknown', 'policy=Builtin', 'policy=user:1',
+    'policy=builtin=extra', 'xpolicy=builtin', 'policy=builtin policy=builtin',
+    'policy=user policy=builtin', 'policy=builtin policy=', 'policy=invalid policy=user']) {
+    await state(`on running 0 0 0 0 ${fields}`,'运行中 · 用户配置');
+    await state(`on running_default_providers 0 0 0 0 ${fields}`,'运行中 · 用户配置 · 默认节点');
+  }
 });
 
 test('setup shows fallback instructions and links to the active local panel', async () => {
@@ -1004,7 +1942,7 @@ test('manual Home presets are editable drafts and require a source before activa
   e['entry-enabled'].checked=true; e.accept.click(); assert.match(e['editor-error'].textContent,/来源/);
   e.fields.querySelector('.chips input').checked=true; e.accept.click();
   await e['groups-save'].fire('click'); assert.equal(f.saves[0].policy.groups[0].enabled,true);
-  await e['rules-tab'].fire('click'); action(e['home-presets'],'＋ 家庭局域网');
+  await e['home-tab'].fire('click'); action(e['home-presets'],'＋ 家庭局域网');
   assert.equal(e['home-routes'].querySelector('select').value,'Home LAN');
   assert.equal(e['home-routes'].querySelector('input').checked,false);
 });
@@ -1082,7 +2020,20 @@ test('app rule searches labels and packages, selects across searches and saves o
   const search=e['rule-app-search'], list=e['rule-app-list'];
   search.value='系统测试'; await search.fire('input'); list.querySelector('input').click();
   search.value='com.example.keep'; await search.fire('input'); list.querySelector('input').click();
-  assert.equal(list.querySelector('img'),null);
+  const icon = list.querySelector('img.app-icon');
+  assert.equal(icon.src,'ksu://icon/com.example.keep');
+  assert.equal(icon.alt,'');
+  assert.equal(icon.width,32); assert.equal(icon.height,32);
+  assert.equal(icon.loading,'lazy'); assert.equal(icon.decoding,'async');
+  await icon.fire('error');
+  assert.equal(icon.getAttribute('src'),'app-placeholder.svg');
+  search.value='org.missing.app'; await search.fire('input');
+  assert.equal(list.querySelector('img.app-icon').getAttribute('src'),'app-placeholder.svg');
+  search.value=''; await search.fire('input');
+  for (const row of list.querySelectorAll('label')) {
+    assert.equal(row.querySelectorAll('img').length,1);
+    assert.ok(row.querySelector('img.app-icon'));
+  }
   action(e['rule-app-picker'],'只看已选'); assert.equal(list.querySelectorAll('input:checked').length,2);
   e['target-choice'].value=e['target-choice'].querySelector('option[value^="c:"]').value;
   e.accept.click(); assert.ok(!e.editor.open,e['editor-error'].textContent);
@@ -1106,6 +2057,24 @@ test('app rule searches labels and packages, selects across searches and saves o
   e['rules-tab'].click(); action(e.rules,'编辑'); assert.match(e['rule-app-list'].textContent,/已移出白名单/);
   e.cancel.click(); e['add-rule'].click(); e['rule-type'].value='package_name'; await e['rule-type'].fire('change');
   assert.match(e['rule-app-list'].textContent,/白名单为空/); assert.equal(e['rule-app-list'].querySelector('input'),null);
+});
+test('rule validation preserves field order and keeps invalid edits out of the draft', async () => {
+  const f=fixture(); await loaded(f); const e=f.elements;
+  e['rules-tab'].click(); e['add-rule'].click();
+  for (const [type,value,name,message] of [
+    ['domain','','','至少填写一个匹配值'],
+    ['rule_set','missing','','存在未知规则集'],
+    ['domain_suffix','https://example.org','','请仅填写域名，不带协议、路径或通配符'],
+    ['domain','example.org',' '.repeat(2),'请填写 1–100 字名称'],
+    ['domain','example.org','测试','请重新选择有效出站']
+  ]) {
+    e['rule-type'].value=type; await e['rule-type'].fire('change');
+    e['rule-values'].value=value; e['entry-name'].value=name; e.accept.click();
+    assert.equal(e['editor-error'].textContent,message);
+    assert.equal(e.rules.querySelectorAll('.rule-card').length,0);
+  }
+  e['target-choice'].value='reject'; e.accept.click();
+  assert.equal(e.rules.querySelectorAll('.rule-card').length,1);
 });
 test('app rule type does not leak hidden domain values and detects duplicate packages', async () => {
   const f=fixture({bridge:'fallback'}); await loaded(f); const e=f.elements;
@@ -1269,6 +2238,117 @@ test('a rejected warning confirm restores the save button and keeps the draft', 
   assert.ok(!e['rules-dirty'].hidden);
   assert.equal(f.checks.length,1); assert.equal(f.saves.length,0);
 });
+function policyDraft(f, scope) {
+  (scope === 'rules' ? directRule : group)(f.elements);
+}
+function assertPolicyDraftUnlocked(f, scope) {
+  const e=f.elements;
+  assert.equal(f.window.policyBusy,false);
+  for (const id of ['target','reload','settings-tab','settings-back',scope+'-save',scope+'-check']) assert.equal(e[id].disabled,false,id);
+  assert.ok(!e[scope+'-dirty'].hidden);
+  if (scope === 'rules') {
+    assert.equal(e['rules-save'].textContent,'保存规则');
+    assert.equal(e['rules-save'].getAttribute('aria-busy'),null);
+  }
+}
+test('rules and groups reject external hidden or inert editors before checking or writing', async () => {
+  for (const scope of ['rules','groups']) {
+    const f=fixture(); await loaded(f); const e=f.elements; policyDraft(f,scope);
+    for (const state of ['hidden','inert']) {
+      e[scope+'-panel'][state]=true;
+      await e[scope+'-save'].fire('click');
+      assert.equal(f.checks.length,0); assert.equal(f.saves.length,0);
+      assert.match(e.message.textContent,/未写入配置/);
+      e[scope+'-panel'][state]=false;
+      assertPolicyDraftUnlocked(f,scope);
+    }
+  }
+});
+test('a late complete-config status cancels only custom policy saves and preserves retryable drafts', async () => {
+  for (const scope of ['rules','groups']) for (const warning of [false,true]) for (const target of ['custom','defaults']) {
+    const options={hangCheck:true,checkWarning:warning}, f=fixture(options); await loaded(f); const e=f.elements;
+    if (target === 'defaults') { e.target.value=target; await e.target.fire('change'); }
+    f.calls.parkStatus=true; e['overview-tab'].click();
+    policyDraft(f,scope);
+    e[scope+'-save'].click(); f.paint();
+    await waitFor(()=>f.checks.length===1,'policy check parked');
+    const checked=structuredClone(f.checks[0]);
+    f.calls.replyStatus('on running 28 15 10 0 selected=complete');
+    await drainMicrotasks();
+    assert.equal(e[scope+'-panel'].hidden,target==='custom');
+    f.flushUpdates(); await loaded(f);
+    if (target === 'custom') {
+      assert.equal(f.saves.length,0); assert.equal(f.confirmations.length,0);
+      assert.match(e.message.textContent,/未写入配置/);
+      assertPolicyDraftUnlocked(f,scope);
+      options.hangCheck=false; f.calls.parkStatus=false;
+      f.calls.runtime='on running 28 15 10 0';
+      e['overview-tab'].click(); await drainMicrotasks(); e[scope+'-tab'].click();
+      await e[scope+'-save'].fire('click');
+      assert.equal(f.checks.length,2);
+    }
+    assert.equal(f.saves.length,1);
+    assert.equal(f.confirmations.length,warning?1:0);
+    assert.deepEqual(f.saves[0].policy,checked.policy);
+    assert.equal(f.saves[0].revision,checked.revision);
+    assert.ok(f.commands.some(c=>c.includes("'save' '"+target+"'")));
+    assert.ok(e[scope+'-dirty'].hidden && e[scope+'-save'].disabled);
+  }
+});
+test('rules and groups recheck visibility and target after accepting a warning and can retry', async () => {
+  for (const scope of ['rules','groups']) for (const change of ['hidden','target']) {
+    const f=fixture({checkWarning:true}); await loaded(f); const e=f.elements; policyDraft(f,scope);
+    let confirmations=0;
+    f.window.confirm=()=>{
+      confirmations++;
+      if (change === 'hidden') e[scope+'-panel'].hidden=true;
+      else e.target.value='defaults';
+      return true;
+    };
+    await e[scope+'-save'].fire('click');
+    assert.equal(confirmations,1); assert.equal(f.checks.length,1); assert.equal(f.saves.length,0);
+    assert.match(e.message.textContent,/未写入配置/);
+    assertPolicyDraftUnlocked(f,scope);
+    e.target.value='custom'; e[scope+'-panel'].hidden=false;
+    f.window.confirm=()=>{confirmations++; return true;};
+    await e[scope+'-save'].fire('click');
+    assert.equal(confirmations,2); assert.equal(f.checks.length,2); assert.equal(f.saves.length,1);
+    assert.deepEqual(f.saves[0].policy,f.checks[0].policy);
+    assert.ok(!f.commands.some(c=>c.includes("'save' 'defaults'")));
+  }
+});
+test('rules recheck before the first check and again after the write-phase paint', async () => {
+  for (const phase of ['check','save']) for (const change of ['hidden','target']) {
+    const f=fixture(); await loaded(f); const e=f.elements; directRule(e);
+    e['rules-save'].click();
+    if (phase === 'save') {
+      f.paint(); await waitFor(()=>e['rules-save'].textContent==='保存中…','write-phase paint queued');
+    }
+    if (change === 'hidden') e['rules-panel'].hidden=true;
+    else e.target.value='defaults';
+    f.paint(); await loaded(f);
+    assert.equal(f.checks.length,phase==='save'?1:0); assert.equal(f.saves.length,0);
+    assert.match(e.message.textContent,/未写入配置/);
+    assertPolicyDraftUnlocked(f,'rules');
+    e.target.value='custom'; e['rules-panel'].hidden=false;
+    await e['rules-save'].fire('click');
+    assert.equal(f.saves.length,1);
+  }
+});
+test('policy checks keep their warning read-only and group previews still issue one request', async () => {
+  for (const scope of ['rules','groups']) {
+    const f=fixture({checkWarning:true}); await loaded(f); const e=f.elements; policyDraft(f,scope);
+    await e[scope+'-check'].fire('click');
+    assert.equal(f.checks.length,1); assert.equal(f.saves.length,0); assert.equal(f.confirmations.length,0);
+    assert.match(e.message.textContent,/未写入配置/);
+    assertPolicyDraftUnlocked(f,scope);
+    if (scope === 'groups') {
+      await e.preview.fire('click');
+      assert.equal(f.commands.filter(c=>c.includes("'preview'")).length,1);
+      assert.equal(f.checks.length,1); assert.equal(f.saves.length,0);
+    }
+  }
+});
 test('replace referenced selector for domain and package rules without changing interception', async () => {
   const f = fixture(); await loaded(f); const e = f.elements;
   group(e); rule(e); e['add-rule'].click(); e['rule-type'].value='package_name'; await e['rule-type'].fire('change');
@@ -1329,8 +2409,9 @@ test('rules page partitions, counts, status chips and stowed actions', async () 
   // The priority chain explains the actual order and the first-match rule.
   assert.match(e['rules-priority'].textContent,/必要前置及内网路由 → 高优先级（含指定 App）→ 旧版应用出站 → 模板应用 → 普通自定义 → 原有分流/);
   assert.match(e['rules-priority'].textContent,/首条命中/);
-  // rule-mirror now follows the home panel.
-  assert.equal(e['home-panel'].nextElementSibling,e['rule-mirror']);
+  assert.equal(e['network-panel'].lastElementChild,e['rule-mirror']);
+  assert.ok(!e['rules-panel'].contains(e['rule-mirror']));
+  assert.ok(e['home-panel'].hidden && !e['home-panel'].contains(e['rule-mirror']));
   // Cards render in partition order: high rules, then normal, then legacy.
   const cards=[...e.rules.querySelectorAll('article')];
   assert.equal(cards.length,5);
@@ -1420,13 +2501,13 @@ test('switch autosaves without committing the four other drafts', async () => {
   const f = fixture(); await loaded(f); const e=f.elements;
   e['select-visible'].click();
   group(e); rule(e);
-  e['rules-tab'].click(); await loaded(f); e['home-add'].click();
+  e['home-tab'].click(); await loaded(f); e['home-add'].click();
   await e['rules-tab'].fire('click'); e['policy-enabled'].click(); await loaded(f);
   assert.equal(e['overview-panel'].querySelector('.savebar'),null);
   assert.equal(e['apps-save'].textContent,'保存');
   for (const id of ['apps','rules','groups','home']) {
     assert.ok(!e[id+'-dirty'].hidden && !e[id+'-save'].disabled);
-    assert.equal(e[id+'-panel'].querySelectorAll('.savebar button').length,id==='apps'?1:id==='rules'?4:2);
+    assert.equal(e[id+'-panel'].querySelectorAll('.savebar button').length,id==='apps'?1:2);
   }
   assert.deepEqual(f.saves[0].policy,{version:1,enabled:false,apps:[],rules:[],groups:[]});
   assert.deepEqual(f.saves[0].packages,['com.example.keep','org.missing.app']);
@@ -1436,7 +2517,7 @@ test('switch autosaves without committing the four other drafts', async () => {
   assert.equal(app.revision,nextRevision); assert.equal(app.packages.length,3);
   assert.deepEqual(app.policy.apps,[]); assert.equal(app.policy.enabled,false);
   assert.deepEqual(app.policy.groups,[]); assert.deepEqual(app.policy.rules,[]);
-  e['rules-tab'].click(); await e['home-check'].fire('click'); assert.ok(!e['home-dirty'].hidden);
+  e['home-tab'].click(); await e['home-check'].fire('click'); assert.ok(!e['home-dirty'].hidden);
   await e['home-save'].fire('click'); assert.equal(f.saves.length,2);
   assert.ok(e['home-dirty'].hidden && !e['groups-dirty'].hidden && !e['rules-dirty'].hidden);
   e['groups-tab'].click(); await e['groups-save'].fire('click');
@@ -1458,6 +2539,64 @@ test('saved group stays available until its stored references are replaced and s
   e['groups-tab'].click(); action(e.groups,'删除'); await e['groups-save'].fire('click');
   assert.deepEqual(f.saves.at(-1).policy.groups,[]); assert.equal(f.saves.at(-1).policy.rules[0].target.tag,'direct');
 });
+test('Home owns its entry, drafts, visibility and back focus independently of rules', async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements, doc=f.window.document;
+  e['settings-tab'].click();
+  const entry=e['home-tab'], panel=doc.getElementById(entry.getAttribute('aria-controls'));
+  assert.ok(panel.hidden && e['settings-menu'].contains(entry));
+  assert.equal(doc.querySelectorAll('#home-panel').length,1);
+  assert.equal(doc.querySelectorAll('#home-dirty').length,1);
+  assert.ok(entry.contains(e['home-dirty']) && !e['rules-tab'].contains(e['home-dirty']));
+  entry.click();
+  assert.ok(!panel.hidden && !panel.inert && e['rules-panel'].hidden && e['settings-panel'].hidden);
+  assert.equal(doc.querySelector('nav [aria-pressed=true]').id,'settings-tab');
+  assert.equal(doc.activeElement,e['settings-back']);
+  e['home-add'].click();
+  await waitFor(()=>!e['settings-dirty'].hidden,'Home draft should light settings');
+  assert.ok(!e['home-dirty'].hidden && e['rules-dirty'].hidden);
+  e['settings-back'].click();
+  assert.equal(doc.activeElement,entry);
+  assert.ok(panel.hidden && !e['settings-panel'].hidden);
+  e['rules-tab'].click();
+  assert.ok(!e['rules-panel'].hidden && panel.hidden && e['home-help'].hidden);
+  const before=f.commands.length;
+  for (const id of ['home-check','home-save','home-reload']) e[id].click();
+  await drainMicrotasks();
+  assert.equal(f.commands.length,before);
+  assert.equal(f.confirmations.length,0);
+  e['settings-back'].click(); entry.click();
+  assert.equal(e['home-routes'].childElementCount,1);
+  await e['home-save'].fire('click');
+  await waitFor(()=>e['settings-dirty'].hidden,'Home save clears the last pending dot');
+  assert.ok(e['home-dirty'].hidden && e['rules-dirty'].hidden);
+});
+test('only opening Home retries an unknown Home state', async()=>{
+  const f=fixture({failHomeRead:true}); await loaded(f); const e=f.elements;
+  const reads=()=>f.commands.filter(c=>c.includes("home-settings.sh' 'read'")).length;
+  const initial=reads(); assert.ok(initial>0);
+  e['settings-tab'].click(); e['rules-tab'].click(); e['settings-back'].click();
+  assert.equal(reads(),initial);
+  e['home-tab'].click(); await loaded(f);
+  assert.equal(reads(),initial+1);
+  assert.ok(e['home-check'].disabled && e['home-save'].disabled);
+  e['settings-back'].click(); e['rules-tab'].click(); e['settings-back'].click();
+  assert.equal(reads(),initial+1);
+  e['home-tab'].click(); await loaded(f);
+  assert.equal(reads(),initial+2);
+});
+test('mixed group references offer both rules and Home destinations without deleting the group', async()=>{
+  const homeRoutes=[{name:'回家',enabled:true,outbound:'新组 🌐',ip_cidr:['192.168.1.0/24'],direct_wifi_ssid:[]}];
+  const f=fixture({homeRoutes}); await loaded(f); const e=f.elements;
+  group(e); rule(e);
+  for (const [label,id] of [['前往规则页','rules'],['前往回家与内网','home']]) {
+    e['groups-tab'].click(); action(e.groups,'删除');
+    assert.ok(e.editor.open);
+    action(e.fields,label);
+    assert.ok(!e.editor.open && !e[id+'-panel'].hidden);
+    assert.equal(e.groups.querySelectorAll('article').length,1);
+    assert.ok(!e['rules-dirty'].hidden && !e['groups-dirty'].hidden);
+  }
+});
 test('home routes count as selector references and block deletion until removed', async () => {
   const homeRoutes=[{name:'CA 回家',enabled:true,outbound:'新组 🌐',ip_cidr:['192.168.1.0/24'],direct_wifi_ssid:[]}];
   const f=fixture({homeRoutes}); await loaded(f); const e=f.elements;
@@ -1472,9 +2611,13 @@ test('home routes count as selector references and block deletion until removed'
   assert.ok(e.editor.open); assert.match(e.editor.querySelector('#editor-title').textContent,/回家路由/);
   assert.match(e.fields.textContent,/CA 回家/); assert.match(e.fields.textContent,/删除对应路由/);
   e.cancel.click(); assert.equal(e.groups.querySelectorAll('article').length,1);
-  e['rules-tab'].click(); action(e['home-routes'],'删除路由');
+  action(e.groups,'删除');
+  assert.doesNotMatch(e.fields.textContent,/前往规则页/);
+  action(e.fields,'前往回家与内网');
+  assert.ok(!e['home-panel'].hidden && e['rules-panel'].hidden);
+  action(e['home-routes'],'删除路由');
   e['groups-tab'].click(); assert.match(e.groups.textContent,/1 处引用/);
-  e['rules-tab'].click(); await e['home-save'].fire('click');
+  e['home-tab'].click(); await e['home-save'].fire('click');
   e['groups-tab'].click(); assert.match(e.groups.textContent,/0 处引用/);
   action(e.groups,'删除');
   assert.equal(e.groups.querySelectorAll('article').length,0);
@@ -1521,12 +2664,12 @@ test('home switch off frees references until the draft re-enables Home', async (
   const f=fixture({homeRoutes,homeEnabled:false}); await loaded(f); const e=f.elements;
   group(e); e['groups-tab'].click();
   assert.match(e.groups.textContent,/0 处引用/);
-  e['rules-tab'].click(); e['home-enabled'].checked = true; await e['home-enabled'].fire('change');
+  e['home-tab'].click(); e['home-enabled'].checked = true; await e['home-enabled'].fire('change');
   e['groups-tab'].click(); assert.match(e.groups.textContent,/1 处引用/);
   action(e.groups,'删除');
   assert.ok(e.editor.open); assert.match(e.editor.querySelector('#editor-title').textContent,/回家路由/);
   e.cancel.click(); assert.equal(e.groups.querySelectorAll('article').length,1);
-  e['rules-tab'].click(); e['home-enabled'].checked = false; await e['home-enabled'].fire('change');
+  e['home-tab'].click(); e['home-enabled'].checked = false; await e['home-enabled'].fire('change');
   e['groups-tab'].click(); assert.match(e.groups.textContent,/0 处引用/);
   action(e.groups,'删除');
   assert.equal(e.groups.querySelectorAll('article').length,0);
@@ -1535,7 +2678,7 @@ test('unsaved enabled draft route blocks deletion until disabled', async () => {
   const f=fixture({homeOutbounds:['direct','新组 🌐']}); await loaded(f); const e=f.elements;
   group(e); e['groups-tab'].click();
   assert.match(e.groups.textContent,/0 处引用/);
-  e['rules-tab'].click(); e['home-add'].click();
+  e['home-tab'].click(); e['home-add'].click();
   const enabled = e['home-routes'].querySelector('.home-route input');
   enabled.checked = true; await enabled.fire('change');
   e['groups-tab'].click(); assert.match(e.groups.textContent,/1 处引用/);
@@ -1543,9 +2686,105 @@ test('unsaved enabled draft route blocks deletion until disabled', async () => {
   assert.ok(e.editor.open); assert.match(e.editor.querySelector('#editor-title').textContent,/回家路由/);
   assert.match(e.fields.textContent,/新路由/);
   e.cancel.click(); assert.equal(e.groups.querySelectorAll('article').length,1);
-  e['rules-tab'].click();
+  e['home-tab'].click();
   const draft = e['home-routes'].querySelector('.home-route input');
   draft.checked = false; await draft.fire('change');
+  e['groups-tab'].click(); assert.match(e.groups.textContent,/0 处引用/);
+  action(e.groups,'删除');
+  assert.equal(e.groups.querySelectorAll('article').length,0);
+});
+test('home route field validation delegates to StudioHomeRoutes with the page hints', async () => {
+  const homeRoutes = [
+    {name:'大网',enabled:true,outbound:'direct',ip_cidr:['10.0.0.0/16'],direct_wifi_ssid:[]},
+    {name:'被覆盖',enabled:true,outbound:'direct',ip_cidr:['10.0.1.0/24'],direct_wifi_ssid:[]},
+    {name:'重复',enabled:true,outbound:'direct',ip_cidr:['192.168.1.0/24','192.168.1.5/24'],direct_wifi_ssid:[]},
+    {name:'',enabled:true,outbound:'direct',ip_cidr:['172.16.0.0/12'],direct_wifi_ssid:['a'.repeat(33)]},
+    {name:'草稿',enabled:false,outbound:'direct',ip_cidr:[],direct_wifi_ssid:[]},
+    {name:'停用错段',enabled:false,outbound:'direct',ip_cidr:['abc'],direct_wifi_ssid:[]}
+  ];
+  const f=fixture({homeRoutes}); await loaded(f); const e=f.elements;
+  await e['home-tab'].fire('click');
+  const hints=[...e['home-routes'].querySelectorAll('.route-hint')];
+  assert.equal(hints.length,6);
+  assert.equal(hints[0].textContent,''); assert.equal(hints[0].className,'route-hint');
+  // A route inside an earlier route's /16 is a cover notice, never an error.
+  assert.equal(hints[1].textContent,'10.0.1.0/24 已被路由 1 覆盖，优先匹配时请上移');
+  assert.equal(hints[1].className,'route-hint');
+  // Within-route duplicates stay errors after the delegation.
+  assert.equal(hints[2].textContent,'网段重复：192.168.1.5/24');
+  assert.ok(hints[2].className.includes('error'));
+  // One error per route: the module's last message, because the original
+  // field checks overwrote earlier ones (name + SSID bytes here).
+  assert.equal(hints[3].textContent,'Wi-Fi 名称超过 32 字节');
+  assert.ok(hints[3].className.includes('error'));
+  // A disabled empty route stays a draft, syntax is still checked disabled.
+  assert.equal(hints[4].textContent,'草稿 · 填写网段后可启用');
+  assert.equal(hints[4].className,'route-hint');
+  assert.equal(hints[5].textContent,'无效 IPv4 网段：abc');
+  assert.ok(hints[5].className.includes('error'));
+  // The check button surfaces the first error and never reaches the backend.
+  await e['home-check'].fire('click');
+  assert.equal(e['home-message'].textContent,'路由 3：网段重复：192.168.1.5/24');
+  assert.ok(!f.commands.some(c=>c.includes("home-settings.sh' 'check'")));
+});
+test('an invalid CIDR stays the shown error even when a duplicate follows it', async () => {
+  const homeRoutes = [
+    {name:'',enabled:true,outbound:'direct',ip_cidr:['10.0.0.0/24','abc','10.0.0.0/24'],direct_wifi_ssid:['a'.repeat(33)]}
+  ];
+  const f=fixture({homeRoutes}); await loaded(f); const e=f.elements;
+  await e['home-tab'].fire('click');
+  // The module collects every fired check (name, SSID bytes, invalid CIDR,
+  // then the later duplicate), but the page's original field loop broke at
+  // the first invalid CIDR: that message is the route's single error.
+  const hint=e['home-routes'].querySelector('.route-hint');
+  assert.equal(hint.textContent,'无效 IPv4 网段：abc');
+  await e['home-check'].fire('click');
+  assert.equal(e['home-message'].textContent,'路由 1：无效 IPv4 网段：abc');
+});
+test('an invalid CIDR takes priority over an earlier duplicate in the row and summary', async () => {
+  const homeRoutes = [{name:'测试',enabled:true,outbound:'direct',ip_cidr:['10.0.0.0/8','10.0.0.0/8','abc'],direct_wifi_ssid:[]}];
+  const f=fixture({homeRoutes}); await loaded(f); const e=f.elements;
+  await e['home-tab'].fire('click');
+  assert.equal(e['home-routes'].querySelector('.route-hint').textContent,'无效 IPv4 网段：abc');
+  await e['home-check'].fire('click');
+  assert.equal(e['home-message'].textContent,'路由 1：无效 IPv4 网段：abc');
+});
+test('the home master switch gates the outbound catalog, empty sources skip the check', async () => {
+  const homeRoutes = [
+    {name:'失效组',enabled:true,outbound:'消失的组',ip_cidr:['10.5.0.0/24'],direct_wifi_ssid:[]},
+    {name:'空来源',enabled:true,outbound:'消失的组',ip_cidr:['10.6.0.0/24'],direct_wifi_ssid:[],sources:[]}
+  ];
+  const f=fixture({homeRoutes,homeOutbounds:['direct']}); await loaded(f); const e=f.elements;
+  await e['home-tab'].fire('click');
+  const hints=[...e['home-routes'].querySelectorAll('.route-hint')];
+  assert.equal(hints[0].textContent,'分组已失效，请重新选择或关闭');
+  // An empty sources array is truthy: the page's !r.sources gate reads it as
+  // a generated route, so the stale-group error never fires for it.
+  assert.equal(hints[1].textContent,'');
+  await e['home-check'].fire('click');
+  assert.equal(e['home-message'].textContent,'路由 1：分组已失效，请重新选择或关闭');
+  // Turning the master switch off passes no catalog at all: the error clears
+  // without touching the route, and the check finally reaches the backend.
+  e['home-enabled'].checked=false; await e['home-enabled'].fire('change');
+  assert.equal([...e['home-routes'].querySelectorAll('.route-hint')][0].textContent,'');
+  await e['home-check'].fire('click');
+  await waitFor(()=>e['home-message'].textContent.includes('回家路由通过核心检查'),'the delegated check never settled');
+  assert.ok(f.commands.some(c=>c.includes("home-settings.sh' 'check'")));
+});
+test('a saved home reference survives its draft deletion with the 已保存 suffix', async () => {
+  const homeRoutes=[{name:'CA 回家',enabled:true,outbound:'新组 🌐',ip_cidr:['192.168.1.0/24'],direct_wifi_ssid:[]}];
+  const f=fixture({homeRoutes}); await loaded(f); const e=f.elements;
+  group(e);
+  e['home-tab'].click(); action(e['home-routes'],'删除路由');
+  e['groups-tab'].click(); assert.match(e.groups.textContent,/1 处引用/);
+  action(e.groups,'删除');
+  assert.match(e.fields.textContent,/CA 回家（已保存）/);
+  e.cancel.click();
+});
+test('generated home routes never block group deletion by their source tags', async () => {
+  const homeRoutes=[{name:'生成',enabled:true,outbound:'home-network',sources:['新组 🌐'],node_include:'n',ip_cidr:['192.168.5.0/24'],direct_wifi_ssid:[]}];
+  const f=fixture({homeRoutes}); await loaded(f); const e=f.elements;
+  group(e);
   e['groups-tab'].click(); assert.match(e.groups.textContent,/0 处引用/);
   action(e.groups,'删除');
   assert.equal(e.groups.querySelectorAll('article').length,0);
@@ -1553,8 +2792,9 @@ test('unsaved enabled draft route blocks deletion until disabled', async () => {
 test('re-reading home settings locks the tabs until the read finishes', async () => {
   const f=fixture(); await loaded(f); const e=f.elements;
   group(e); e['groups-tab'].click(); assert.match(e.groups.textContent,/0 处引用/);
-  e['rules-tab'].click(); e['home-reload'].click();
+  e['home-tab'].click(); e['home-reload'].click();
   assert.ok(e['groups-tab'].disabled && e['overview-tab'].disabled && e['subscriptions-tab'].disabled);
+  assert.ok(e['settings-back'].disabled && e['settings-tab'].disabled && e['home-tab'].disabled && e['core-tab'].disabled);
   await loaded(f);
   assert.ok(!e['groups-tab'].disabled && !e['overview-tab'].disabled);
   e['groups-tab'].click(); assert.match(e.groups.textContent,/0 处引用/);
@@ -1563,7 +2803,7 @@ test('failed home re-read unlocks tabs and fails closed for renames', async () =
   // Startup performs two home reads (reset + outbound catalog refresh); the manual reload is the third.
   const f=fixture({failHomeReadAfter:2}); await loaded(f); const e=f.elements;
   group(e);
-  e['rules-tab'].click(); e['home-reload'].click();
+  e['home-tab'].click(); e['home-reload'].click();
   assert.ok(e['groups-tab'].disabled);
   await loaded(f);
   assert.ok(!e['groups-tab'].disabled);
@@ -1573,25 +2813,172 @@ test('failed home re-read unlocks tabs and fails closed for renames', async () =
   assert.ok(e.editor.open); assert.match(e['editor-error'].textContent,/回家路由尚未载入/);
   e.cancel.click(); assert.equal(e.groups.querySelectorAll('article').length,1);
 });
-test('restoring the four policy pages leaves Home draft untouched', async () => {
-  const f=fixture(); await loaded(f); const e=f.elements;
+test('restoring policy replaces the IP strategy draft and keeps Home and mirror drafts', async () => {
+  const f=fixture({network:{ip_strategy:'ipv4_only'}}); await loaded(f); const e=f.elements;
   e['select-visible'].click(); group(e); await e['groups-save'].fire('click'); rule(e);
-  e['rules-tab'].click(); await loaded(f); e['home-add'].click();
-  e['overview-tab'].click(); await e.history.fire('click'); e.backups.querySelector('button').click(); await loaded(f);
+  e['home-tab'].click(); await loaded(f); e['home-add'].click();
+  await openNetworkDrafts(f);
+  assert.equal(e['network-strategy'].value,'prefer_ipv6');
+  assert.ok(!e['network-save'].disabled && !e['mirror-save'].disabled);
+  await enterHistory(f); await e.history.fire('click'); e.backups.querySelector('button').click(); await loaded(f);
+  assert.match(f.confirmations.at(-1),/分组和全局 IP 策略/);
+  assert.match(f.confirmations.at(-1),/服务状态、回家路由和规则集下载加速地址不受影响/);
   assert.ok(e['apps-dirty'].hidden && e['rules-dirty'].hidden && !e['home-dirty'].hidden);
   assert.equal(e['home-routes'].childElementCount,1); assert.equal(e.groups.querySelectorAll('article').length,0);
+  e['settings-tab'].click(); e['network-tab'].click();
+  assert.equal(e['network-strategy'].value,'ipv4_only');
+  assert.ok(e['network-save'].disabled);
+  assert.equal(e['mirror-prefix'].value,'https://mirror.example.org');
+  assert.ok(!e['mirror-save'].disabled && !e['network-dirty'].hidden);
+  assert.equal(f.calls.mirror,undefined);
 });
 test('shared template follows Home and rejects discarding its unsaved edits', async () => {
   const f = fixture(); await loaded(f); const e=f.elements;
-  e.target.value='defaults'; await e.target.fire('change'); e['rules-tab'].click(); await loaded(f);
+  e.target.value='defaults'; await e.target.fire('change'); e['home-tab'].click(); await loaded(f);
   assert.ok(f.commands.some(c => c.includes("home-settings.sh' 'read' 'defaults'")));
   e['home-add'].click(); e['overview-tab'].click(); f.denyConfirm();
   e.target.value='custom'; await e.target.fire('change'); assert.equal(e.target.value,'defaults');
   assert.equal(e['home-routes'].childElementCount,1);
 });
+test('history lives in its settings subpage and survives the built help replacement once', async () => {
+  const f=fixture(); await loaded(f); const e=f.elements, doc=f.window.document;
+  await enterHistory(f);
+  assert.equal(doc.querySelector('nav [aria-pressed=true]').id,'settings-tab');
+  assert.equal(doc.activeElement,e['settings-back']);
+  assert.ok(!e['history-panel'].hidden && !e['history-panel'].inert && e['settings-panel'].hidden);
+  assert.ok(e['history-panel'].contains(e.history) && e['history-panel'].contains(e.backups));
+  assert.ok(!e['overview-help'].contains(e.history));
+  assert.match(e['history-panel'].textContent,/策略开关、白名单、规则、分组和全局 IP 策略/);
+  assert.match(e['history-panel'].textContent,/服务状态、回家路由和规则集下载加速地址不受影响/);
+  assert.match(e['history-panel'].textContent,/回家路由单独备份/);
+  assert.equal(f.commands.filter(c=>c.includes("'history'")).length,0);
+  e['settings-back'].click();
+  assert.ok(e['history-panel'].hidden && !e['settings-panel'].hidden);
+  assert.equal(doc.activeElement,e['history-tab']);
+  const source=fs.readFileSync(path.join(webroot,'index.html'),'utf8');
+  const help=fs.readFileSync(path.join(__dirname,'../studio-help.html'),'utf8');
+  const start=source.indexOf('    <details class="help" id="overview-help">');
+  const built=source.slice(0,start)+help+source.slice(source.indexOf('  </main>',start));
+  const container=doc.createElement('div'); container.innerHTML=built;
+  for (const id of ['history-tab','history-panel','history','backups']) assert.equal(container.querySelectorAll('#'+id).length,1,id);
+  assert.equal(container.querySelector('#history').closest('section').id,'history-panel');
+  assert.doesNotMatch(help,/id="(?:history|backups)"/);
+  assert.match(help,/设置 → 历史恢复/);
+});
+
+test('history hidden or inert controls issue no reads or restores and leaving retires old buttons', async () => {
+  const f=fixture(); await loaded(f); const e=f.elements;
+  await e.history.onclick();
+  assert.equal(f.commands.filter(c=>c.includes("'history'")).length,0);
+  await enterHistory(f); await e.history.fire('click');
+  const old=e.backups.querySelector('button');
+  for (const state of ['hidden','inert']) {
+    e['history-panel'][state]=true;
+    await e.history.onclick(); await old.onclick();
+    e['history-panel'][state]=false;
+  }
+  assert.equal(f.commands.filter(c=>c.includes("'history'")).length,1);
+  assert.equal(f.confirmations.length,0);
+  e['settings-back'].click();
+  assert.equal(e.backups.childElementCount,0);
+  assert.ok(old.disabled);
+  await old.onclick(); await e.history.onclick();
+  await enterHistory(f); await old.onclick();
+  assert.equal(e.backups.childElementCount,0);
+  assert.equal(f.confirmations.length,0);
+  assert.ok(!f.commands.some(c=>c.includes("'restore'")));
+  await e.history.fire('click');
+  e.backups.querySelector('button').click(); await loaded(f);
+  assert.equal(f.commands.filter(c=>c.includes("'restore'")).length,1);
+});
+
+test('a late history list cannot refill a hidden page and its own busy inert permits a visible reply', async () => {
+  const options={hangHistory:true}, f=fixture(options); await enterHistory(f); const e=f.elements;
+  e.history.click();
+  assert.ok(e['history-panel'].inert && e.reload.disabled);
+  e['history-panel'].hidden=true;
+  f.flushUpdates(); await loaded(f);
+  assert.equal(e.backups.childElementCount,0);
+  e['settings-tab'].click(); await enterHistory(f);
+  options.hangHistory=false; await e.history.fire('click');
+  assert.equal(e.backups.querySelectorAll('button').length,1);
+  assert.ok(!e['history-panel'].inert && !e.history.disabled && !e['settings-back'].disabled);
+});
+
+test('history restore rechecks page visibility, inert and list generation after confirmation', async () => {
+  const mutations=[
+    e=>e['settings-back'].click(),
+    e=>e['overview-tab'].click(),
+    e=>{e['history-panel'].hidden=true;},
+    e=>{e['history-panel'].inert=true;},
+    e=>{e['settings-tab'].click(); e['history-tab'].click();},
+    e=>e.history.click(),
+    e=>e.reload.click(),
+  ];
+  for (const mutate of mutations) {
+    const f=fixture(); await enterHistory(f); const e=f.elements;
+    await e.history.fire('click'); const button=e.backups.querySelector('button');
+    let confirmations=0;
+    f.window.confirm=text=>{
+      confirmations++;
+      assert.equal(text,'恢复此模板的自定义策略开关、应用、规则、分组和全局 IP 策略？相关草稿将被替换，服务状态、回家路由和规则集下载加速地址不受影响。恢复前会备份现有文件。');
+      mutate(e); return true;
+    };
+    await button.onclick(); await loaded(f);
+    assert.equal(confirmations,1);
+    assert.ok(!f.commands.some(c=>c.includes("'restore'")));
+    assert.ok(!e.history.disabled && !e['settings-back'].disabled);
+  }
+});
+
+test('history buttons expire across template changes even on return to the same revision', async () => {
+  const f=fixture(); await loaded(f); const e=f.elements;
+  await enterHistory(f);
+  await e.history.fire('click'); const old=e.backups.querySelector('button');
+  assert.equal(old.textContent,'恢复 20261213-130000 · aaaaaa');
+  for (const target of ['defaults','custom']) {
+    e.target.value=target; await e.target.fire('change'); await loaded(f);
+    assert.equal(e.backups.childElementCount,0);
+    old.click(); await loaded(f);
+  }
+  assert.equal(f.confirmations.length,0);
+  assert.ok(!f.commands.some(c=>c.includes("'restore'")));
+});
+
+test('history refresh retires detached buttons even on a stale or malformed reply', async () => {
+  const options={}, f=fixture(options); await loaded(f); const e=f.elements;
+  await enterHistory(f);
+  await e.history.fire('click'); const first=e.backups.querySelector('button');
+  await e.history.fire('click'); const second=e.backups.querySelector('button');
+  first.click(); await loaded(f);
+  options.historyReply=JSON.stringify({revision:nextRevision,backups:[]});
+  await e.history.fire('click');
+  assert.equal(e.message.textContent,'配置已变化，请重新读取后查看历史');
+  assert.equal(e.backups.childElementCount,0);
+  second.click(); await loaded(f);
+  options.historyReply='private-sentinel'; await e.history.fire('click');
+  assert.equal(e.message.textContent,'历史回执无效，请重试。');
+  assert.equal(f.confirmations.length,0);
+  assert.ok(!f.commands.some(c=>c.includes("'restore'")));
+});
+
+test('history rechecks the selected template after confirmation and expires on restore', async () => {
+  const f=fixture(); await loaded(f); const e=f.elements;
+  await enterHistory(f);
+  await e.history.fire('click'); const button=e.backups.querySelector('button');
+  f.window.confirm=()=>{e.target.value='defaults';return true;};
+  button.click(); await loaded(f);
+  assert.ok(!f.commands.some(c=>c.includes("'restore'")));
+  e.target.value='custom'; f.window.confirm=()=>true;
+  await e.history.fire('click'); const current=e.backups.querySelector('button');
+  current.click(); await loaded(f); current.click(); await loaded(f);
+  assert.equal(e.backups.childElementCount,0);
+  assert.equal(f.commands.filter(c=>c.includes("'restore' 'custom'")).length,1);
+});
+
 test('backup recovery is available even when policy parsing fails', async () => {
   const f = fixture({failRead:true}); await loaded(f); const e=f.elements;
-  e['overview-tab'].click(); e.history.click(); await loaded(f);
+  await enterHistory(f); e.history.click(); await loaded(f);
   e.backups.querySelector('button').click(); await loaded(f);
   assert.match(e.message.textContent,/已恢复/); assert.equal(e['visible-count'].textContent,'已选 2 / 3');
   assert.ok(f.commands.some(c => c.includes("'restore' 'custom'")));
@@ -1607,15 +2994,14 @@ test('horizontal swipe changes one tab, ignores vertical movement and preserves 
     }
   }
   swipe(-110,160); swipe(-20); assert.ok(!e['apps-panel'].hidden);
-  swipe(-110); assert.ok(!e['subscriptions-panel'].hidden);
-  swipe(110,0,e['subscriptions-panel']); assert.ok(!e['apps-panel'].hidden);
-  swipe(110,0,e['apps-panel']); assert.ok(!e['rules-panel'].hidden);
-  swipe(110,0,e['rules-panel']); assert.ok(!e['groups-panel'].hidden);
+  swipe(-110); assert.ok(!e['apps-panel'].hidden);
+  swipe(110); assert.ok(!e['subscriptions-panel'].hidden);
+  swipe(110,0,e['subscriptions-panel']); assert.ok(!e['groups-panel'].hidden);
   await e['subscriptions-tab'].fire('click'); e['sub-name'].value='draft';
   swipe(-120,0,e['sub-name']); assert.ok(!e['subscriptions-panel'].hidden);
-  swipe(-120,0,e['subscriptions-panel']); assert.ok(!e['logs-panel'].hidden);
-  swipe(-120,0,e['logs-panel']); assert.ok(!e['logs-panel'].hidden);
-  swipe(120,0,e['logs-panel']); assert.equal(e['sub-name'].value,'draft');
+  swipe(-120,0,e['subscriptions-panel']); assert.ok(!e['settings-panel'].hidden);
+  swipe(-120,0,e['settings-panel']); assert.ok(!e['settings-panel'].hidden);
+  swipe(120,0,e['settings-panel']); assert.equal(e['sub-name'].value,'draft');
 });
 
 test('logs show fallback, diagnostics and refreshed empty state',async()=>{
@@ -1820,6 +3206,32 @@ test('summary copy and export share only the current kind, never raw or stale te
   assert.equal(copied.length,2);
   assert.match(e['logs-status'].textContent,/暂不提供摘要/);
 });
+test('failed same-kind refresh retires both earlier logs and allows independent recovery',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements, copied=[];
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:{writeText:async text=>copied.push(text)}});
+  f.calls.logs='2026-12-19 10:00:00 running'; f.calls.raw={'logs-raw-module':'old raw'};
+  await e['logs-tab'].fire('click');
+  assert.match(e['logs-events'].textContent,/启动成功/);
+  assert.equal(e['logs-raw'].textContent,'old raw');
+  f.calls.failLogs=f.calls.rawFail=true; await e['logs-refresh'].fire('click');
+  assert.equal(e['logs-events'].childElementCount,0);
+  for (const id of ['logs-copy-raw','logs-export-raw','logs-copy-summary']) await e[id].fire('click');
+  assert.deepEqual(copied,[]); assert.equal(f.confirmations.length,0);
+  f.calls.rawFail=false; f.calls.raw['logs-raw-module']='fresh raw';
+  await e['logs-refresh'].fire('click'); await e['logs-copy-summary'].fire('click'); await e['logs-copy-raw'].fire('click');
+  assert.deepEqual(copied,['fresh raw']);
+});
+
+test('a kind switch during confirmation cancels raw sharing',async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements, copied=[];
+  Object.defineProperty(f.window.navigator,'clipboard',{configurable:true,value:{writeText:async text=>copied.push(text)}});
+  f.calls.raw={'logs-raw-module':'old raw','logs-raw-core':'new raw'};
+  await e['logs-tab'].fire('click');
+  f.window.confirm=()=>{ e['logs-kind'].value='core'; e['logs-kind'].dispatchEvent(new f.window.Event('change')); return true; };
+  await e['logs-copy-raw'].fire('click'); await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(copied,[]); assert.equal(e['logs-raw'].textContent,'new raw');
+});
+
 test('raw sharing confirms the specific risk first and cancelling stays silent',async()=>{
   const f=fixture(); await loaded(f); const e=f.elements;
   const copied=[];
@@ -1931,17 +3343,19 @@ test('a delayed clipboard denial after a kind switch never falls back to the old
 
 test('rule mirror saves only its own settings and clears independently',async()=>{
   const f=fixture(); await loaded(f); const e=f.elements;
-  await e['rules-tab'].fire('click'); e['rule-mirror'].open=true;
+  await e['network-tab'].fire('click'); e['rule-mirror'].open=true;
   await e['rule-mirror'].fire('toggle');
   e['mirror-prefix'].value='https://mirror.example.org'; await e['mirror-prefix'].fire('input');
-  assert.ok(!e['rules-dirty'].hidden);
+  assert.ok(!e['network-dirty'].hidden && e['rules-dirty'].hidden);
   await e['mirror-save'].fire('click'); assert.equal(f.calls.mirror.prefix,'https://mirror.example.org/');
-  assert.ok(e['rules-dirty'].hidden); assert.equal(f.saves.length,0);
+  assert.ok(e['network-dirty'].hidden && e['rules-dirty'].hidden); assert.equal(f.saves.length,0);
   e['mirror-clear'].click(); await e['mirror-save'].fire('click'); assert.equal(f.calls.mirror.prefix,'');
 });
 
 test('complete profile upload, pause and restore never submit providers or restart', async()=>{
   const f=fixture(); await loaded(f); const e=f.elements;
+  e['settings-tab'].click(); e['home-tab'].click(); e['home-add'].click();
+  assert.ok(!e['home-dirty'].hidden);
   await e['subscriptions-tab'].fire('click');
   e['sub-full'].checked=true; await e['sub-full'].fire('change');
   assert.ok(e['sub-name-field'].hidden); assert.equal(e['sub-format'].value,'json');
@@ -1949,9 +3363,21 @@ test('complete profile upload, pause and restore never submit providers or resta
   await e['sub-add'].fire('click'); assert.equal(f.calls.full,'active');
   assert.ok(e['sub-remote'].disabled); assert.equal(e['sub-text'].value,'');
   await e['apps-tab'].fire('click'); assert.ok(e['apps-panel'].hidden && !e['complete-hint'].hidden);
+  e['settings-back'].click(); e['home-tab'].click();
+  assert.ok(e['home-panel'].hidden && e['home-panel'].inert && !e['complete-hint'].hidden);
+  const homeCalls=()=>f.commands.filter(c=>c.includes('home-settings.sh')).length;
+  const before=homeCalls();
+  for (const id of ['home-check','home-save','home-reload']) e[id].click();
+  await drainMicrotasks();
+  assert.equal(homeCalls(),before);
+  assert.ok(!e['home-dirty'].hidden);
   await e['subscriptions-tab'].fire('click');
   await e['sub-toggle-full'].fire('click'); assert.equal(f.calls.full,'paused');
-  assert.ok(!e['sub-remote'].disabled); await e['sub-toggle-full'].fire('click');
+  assert.ok(!e['sub-remote'].disabled);
+  e['settings-tab'].click(); e['home-tab'].click();
+  assert.ok(!e['home-panel'].hidden && !e['home-panel'].inert && e['complete-hint'].hidden);
+  assert.equal(e['home-routes'].childElementCount,1);
+  await e['subscriptions-tab'].fire('click'); await e['sub-toggle-full'].fire('click');
   assert.equal(f.calls.full,'active');assert.ok(!f.commands.some(c=>/'(restart|start|add)'/.test(c)));
 });
 
@@ -1965,6 +3391,63 @@ test('standard fragment filenames select template import and confirm before uplo
   await e['sub-add'].fire('click');assert.equal(f.calls.fragment.name,'route.json');
   assert.ok(f.confirmations.some(t=>t.includes('route.json')));
   assert.ok(!f.calls.sub && !f.calls.full);
+});
+
+// The two post-fragment failure lanes share one body: the upload itself
+// lands (exactly one begin/chunk/fragment), then the re-read fails. The
+// complete fallback decides the branch - a success keeps the old
+// complete-mode notice, a failure leaves the page stateless - and both
+// must end on the fixed import-done error, never the raw read failure,
+// never a repeated write.
+async function postFragmentFailureScenario(fallback) {
+  const f=fixture({failSubReadAfterFragment:true});await loaded(f);const e=f.elements;
+  await e['subscriptions-tab'].fire('click');
+  const file=new f.window.File(['{"rules":[]}'],'route.json',{type:'application/json'});
+  Object.defineProperty(e['sub-file'],'files',{value:[file]});
+  await e['sub-file'].fire('change');assert.ok(e['sub-fragment'].checked);
+  // The fallback reply is armed before the save: the read inside save()
+  // already fails, the complete probe settles the branch.
+  if (fallback==='fail') f.calls.failComplete=true;
+  await e['sub-add'].fire('click');
+  // Exactly one full upload: one begin, one chunk, one fragment commit.
+  assert.equal(f.commands.filter(c=>c.includes("'begin'")).length,1);
+  assert.equal(f.commands.filter(c=>c.includes("'chunk'")).length,1);
+  assert.equal(f.commands.filter(c=>c.includes("'fragment'")).length,1);
+  assert.equal(f.calls.fragment.name,'route.json');
+  // The fixed notice, as an error, with nothing raw leaked.
+  assert.equal(e['sub-message'].textContent,'散件已导入，但页面读取失败，请重新读取配置，无需重复导入。');
+  assert.ok(e['sub-message'].classList.contains('error'));
+  assert.ok(!f.window.document.body.textContent.includes('SENTINEL'));
+  assert.ok(!f.window.document.body.textContent.includes('user:token'));
+  assert.ok(!f.window.document.body.textContent.includes('Synthetic post-fragment'));
+  // No cancel, no duplicate write of any kind after the committed fragment.
+  assert.ok(!f.commands.some(c=>c.includes("'cancel'")));
+  assert.ok(!f.commands.some(c=>/'(add|delete|edit|bind|install-full|restore-builtin)'/.test(c)));
+  // One fallback probe exactly, never retried.
+  assert.equal(f.commands.filter(c=>c.includes("'complete'")).length,1);
+  // The recovery lane stays open: the manual re-read clears the pinned
+  // error and re-enables the page.
+  f.calls.fragment=null;
+  await e['sub-refresh'].fire('click');
+  assert.ok(!e['sub-message'].classList.contains('error'),'the manual re-read clears the pinned error');
+  assert.ok(!e['sub-add'].disabled,'the page is writable again after the recovery read');
+  return {f,e};
+}
+
+test('a failed re-read after a committed fragment pins the import-done error (complete fallback succeeds)',async()=>{
+  const {f,e}=await postFragmentFailureScenario('ok');
+  // The fallback reply landed, so the page knows the complete state and
+  // the restore lane works again after the recovery read.
+  await e['sub-toggle-full'].fire('click');
+  assert.equal(f.calls.full,'active');
+});
+
+test('a failed re-read after a committed fragment pins the import-done error (complete fallback fails too)',async()=>{
+  const {f,e}=await postFragmentFailureScenario('fail');
+  // The failed complete probe never leaks its own sentinel either, and
+  // the bare read-failure text never becomes the final notice.
+  assert.ok(!f.window.document.body.textContent.includes('Synthetic complete read failure'));
+  assert.doesNotMatch(e['sub-message'].textContent,/读取失败，请重读配置/);
 });
 
 test('Clash YAML and YML files import with no accept filter and kept restrictions',async()=>{
@@ -2170,16 +3653,124 @@ test('consecutive copy feedback clears on every entry; log entries copy by keybo
   }
 });
 
-test('overview network strategy drafts save, clear back to inheritance and reload', async () => {
+async function openNetworkDrafts(f) {
+  const e=f.elements;
+  e['settings-tab'].click(); e['network-tab'].click();
+  e['network-strategy'].value='prefer_ipv6'; await e['network-strategy'].fire('change');
+  e['rule-mirror'].open=true; await e['rule-mirror'].fire('toggle');
+  e['mirror-prefix'].value='https://mirror.example.org'; await e['mirror-prefix'].fire('input');
+}
+
+test('Network owns both drafts, saves independently and ignores writes on other pages', async()=>{
+  for (const first of ['network','mirror']) {
+    const f=fixture(); await loaded(f); const e=f.elements, doc=f.window.document;
+    assert.equal(doc.querySelectorAll('#network-strategy').length,1);
+    assert.equal(doc.querySelectorAll('#rule-mirror').length,1);
+    assert.ok(!e['overview-panel'].contains(e['network-strategy']) && !e['rules-panel'].contains(e['rule-mirror']));
+    await openNetworkDrafts(f);
+    assert.ok(!e['network-panel'].hidden && !e['network-help'].hidden && e['settings-panel'].hidden);
+    assert.equal(doc.querySelector('nav [aria-pressed=true]').id,'settings-tab');
+    assert.ok(!e['network-dirty'].hidden && e['rules-dirty'].hidden && !e['settings-dirty'].hidden);
+    e['settings-back'].click();
+    assert.equal(doc.activeElement,e['network-tab']);
+    for (const page of ['rules','overview']) {
+      e[page+'-tab'].click();
+      for (const id of ['network-save','mirror-save','mirror-clear']) await e[id].fire('click');
+      assert.equal(f.checks.length,0); assert.equal(f.saves.length,0); assert.equal(f.calls.mirror,undefined);
+      assert.equal(e['mirror-prefix'].value,'https://mirror.example.org');
+    }
+    e['settings-tab'].click(); e['network-tab'].click();
+    await e[first+'-save'].fire('click');
+    assert.ok(!e['network-dirty'].hidden && e['rules-dirty'].hidden);
+    assert.equal(f.saves.length,first==='network'?1:0);
+    assert.equal(!!f.calls.mirror,first==='mirror');
+    await e[first==='network'?'mirror-save':'network-save'].fire('click');
+    await waitFor(()=>e['settings-dirty'].hidden,'both network drafts saved');
+    assert.ok(e['network-dirty'].hidden && e['rules-dirty'].hidden);
+    assert.equal(f.saves.length,1); assert.equal(f.checks.length,1);
+    assert.equal(f.saves[0].policy.network.ip_strategy,'prefer_ipv6');
+    assert.equal(f.calls.mirror.prefix,'https://mirror.example.org/');
+  }
+});
+
+test('complete mode pauses both network writes while preserving the explanation and drafts', async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  await openNetworkDrafts(f);
+  f.calls.runtime='on running 28 15 10 0 selected=complete';
+  e['overview-tab'].click(); await drainMicrotasks();
+  e['settings-tab'].click(); e['network-tab'].click();
+  assert.ok(!e['network-panel'].hidden && !e['complete-hint'].hidden && e['rule-mirror'].hidden);
+  assert.match(e['network-hint'].textContent,/完整配置/);
+  for (const id of ['network-save','mirror-save','mirror-clear']) {
+    assert.ok(e[id].disabled); await e[id].fire('click');
+  }
+  assert.equal(f.checks.length,0); assert.equal(f.saves.length,0); assert.equal(f.calls.mirror,undefined);
+  assert.ok(e['network-strategy'].disabled && e['mirror-prefix'].disabled && !e['network-dirty'].hidden);
+  f.calls.runtime='on running 28 15 10 0';
+  e['overview-tab'].click(); await drainMicrotasks();
+  e['settings-tab'].click(); e['network-tab'].click();
+  assert.ok(!e['network-save'].disabled && !e['mirror-save'].disabled && !e['rule-mirror'].hidden);
+  assert.equal(e['mirror-prefix'].value,'https://mirror.example.org');
+  assert.equal(e['network-strategy'].value,'prefer_ipv6');
+});
+
+test('network strategy rechecks the template and complete mode before writing', async()=>{
+  for (const complete of [true,false]) {
+    const f=fixture({hangCheck:true}); await loaded(f); const e=f.elements;
+    if (complete) { f.calls.parkStatus=true; e['overview-tab'].click(); }
+    await openNetworkDrafts(f);
+    e['network-save'].click();
+    assert.equal(f.checks.length,1);
+    if (complete) {
+      f.calls.replyStatus('on running 28 15 10 0 selected=complete');
+      await waitFor(()=>e['network-hint'].textContent.includes('完整配置'),'pause pending network check');
+    } else e.target.value='defaults';
+    f.flushUpdates(); await loaded(f);
+    assert.equal(f.saves.length,0); assert.ok(!e['network-dirty'].hidden);
+    assert.match(e.message.textContent,/未写入/);
+  }
+});
+
+test('stale custom mirror reads cannot replace defaults, where only acceleration can save', async()=>{
+  const f=fixture({hangMirror:true}); await loaded(f); const e=f.elements;
+  e['settings-tab'].click(); e['network-tab'].click();
+  e['rule-mirror'].open=true; await e['rule-mirror'].fire('toggle');
+  assert.ok(e['mirror-prefix'].disabled);
+  assert.equal(f.commands.filter(c=>c.includes("'mirror' 'custom'")).length,1);
+  e.target.value='defaults'; await e.target.fire('change');
+  assert.ok(e['network-strategy'].disabled && !e['rule-mirror'].open);
+  e['rule-mirror'].open=true; await e['rule-mirror'].fire('toggle');
+  e['mirror-prefix'].value='https://default.example.org'; await e['mirror-prefix'].fire('input');
+  f.flushUpdates(); await drainMicrotasks();
+  assert.equal(e['mirror-prefix'].value,'https://default.example.org');
+  await e['network-save'].fire('click'); await e['mirror-save'].fire('click');
+  assert.equal(f.checks.length,0); assert.equal(f.saves.length,0);
+  assert.equal(f.commands.filter(c=>c.includes("'set-mirror' 'defaults'")).length,1);
+  assert.equal(f.calls.mirror.prefix,'https://default.example.org/');
+  assert.ok(e['network-dirty'].hidden);
+});
+
+test('mismatched network receipts never retire the drafts', async()=>{
+  const f=fixture({badStrategyReceipt:true,badMirrorReceipt:true}); await loaded(f); const e=f.elements;
+  await openNetworkDrafts(f);
+  await e['network-save'].fire('click'); await e['mirror-save'].fire('click');
+  assert.ok(!e['network-dirty'].hidden && !e['network-save'].disabled && !e['mirror-save'].disabled);
+  assert.equal(e['network-strategy'].value,'prefer_ipv6');
+  assert.equal(e['mirror-prefix'].value,'https://mirror.example.org');
+  assert.match(e.message.textContent,/保存结果不一致/);
+  assert.match(e['mirror-status'].textContent,/保存失败/);
+});
+
+test('network strategy drafts save, clear back to inheritance and reload', async () => {
   const f=fixture({network:{ip_strategy:'ipv4_only'}});
   await loaded(f); const e=f.elements;
-  await e['overview-tab'].fire('click');
+  e['settings-tab'].click(); await e['network-tab'].fire('click');
   const select=e['network-strategy'], save=e['network-save'];
   assert.ok(!select.disabled && select.value==='ipv4_only');
   assert.ok(save.disabled, 'a committed draft must not be saveable again');
   // The hint keeps only the short texts: a non-inherited choice carries
   // the custom-template risk plus the restart note - every other limit
-  // and risk rides in help-overview-ip instead.
+  // and risk rides in help-network-ip instead.
   assert.match(e['network-hint'].textContent,/定制 DNS 或路由模板时构建会被拒绝/);
   assert.match(e['network-hint'].textContent,/保存后需重启核心/);
   assert.doesNotMatch(e['network-hint'].textContent,/不叠加/, 'the full limits moved into help');
@@ -2209,7 +3800,7 @@ test('overview network strategy drafts save, clear back to inheritance and reloa
   assert.ok(!('network' in f.saves.at(-1).policy));
   // Reload after the clear keeps the strategy field absent.
   await e.reload.fire('click'); await loaded(f);
-  await e['overview-tab'].fire('click');
+  e['settings-tab'].click(); await e['network-tab'].fire('click');
   assert.equal(e['network-strategy'].value,'');
   assert.ok(e['network-save'].disabled);
 });
@@ -2228,7 +3819,7 @@ test('network strategy locks on a complete config and the defaults template', as
   assert.ok(!e['network-strategy'].disabled);
   // The defaults template never stacks the strategy: readable but locked.
   e.target.value='defaults'; await e.target.fire('change'); await loaded(f);
-  await e['overview-tab'].fire('click');
+  await e['network-tab'].fire('click');
   assert.equal(e['network-strategy'].value,'ipv4_only');
   assert.ok(e['network-strategy'].disabled && e['network-save'].disabled);
   assert.match(e['network-hint'].textContent,/兜底/);
@@ -2432,7 +4023,7 @@ test('independent LAN switches cover plain managed packages and commit only the 
   e['rules-tab'].click(); e['add-rule'].click();
   e['entry-name'].value='草稿'; e['rule-values'].value='example.org';
   e['target-choice'].value='b:主组'; e.accept.click();
-  await e['overview-tab'].fire('click');
+  await e['network-tab'].fire('click');
   e['network-strategy'].value='prefer_ipv6'; await e['network-strategy'].fire('change');
   await e['apps-tab'].fire('click');
   const box=row('com.example.keep').querySelector('.app-lan input');
@@ -2481,7 +4072,7 @@ test('LAN and strategy coexist in one network field across saves and reloads', a
   await e['apps-tab'].fire('click');
   const reKeep=row('com.example.keep').querySelector('.app-lan input');
   reKeep.checked=true; await reKeep.fire('change');
-  await e['overview-tab'].fire('click');
+  await e['network-tab'].fire('click');
   e['network-strategy'].value=''; await e['network-strategy'].fire('change');
   await e['network-save'].fire('click');
   assert.equal(f.saves.at(-1).policy.network,undefined);
@@ -2493,7 +4084,7 @@ test('LAN and strategy coexist in one network field across saves and reloads', a
   // Reload discards it: the committed state reloads verbatim.
   await e.reload.fire('click'); await loaded(f);
   assert.ok(f.confirmations.some(t => t.includes('放弃')));
-  await e['overview-tab'].fire('click');
+  await e['network-tab'].fire('click');
   assert.equal(e['network-strategy'].value,'');
   await e['apps-tab'].fire('click');
   assert.ok(!row('com.example.keep').querySelector('.app-lan input').checked);
@@ -2621,8 +4212,8 @@ test('rules, LAN restrictions and the strategy coexist through the whole save ch
   assert.deepEqual(lanSave.network,{lan_packages:['com.example.keep']});
   assert.equal(lanSave.rules.length,1);
   assert.deepEqual(lanSave.apps,[]);
-  // 3. Overview: the IPv4-only strategy save carries the committed LAN.
-  await e['overview-tab'].fire('click');
+  // 3. Network settings: the IPv4-only strategy save carries the committed LAN.
+  await e['network-tab'].fire('click');
   e['network-strategy'].value='ipv4_only'; await e['network-strategy'].fire('change');
   await e['network-save'].fire('click');
   const finalPolicy=f.saves.at(-1).policy;
@@ -2711,7 +4302,7 @@ test('every help entry points at a unique anchor and the IP button round-trips',
   const f = fixture(); await loaded(f);
   const e = f.elements;
   const entries = [...f.window.document.querySelectorAll('button[data-help]')];
-  for (const need of ['help-overview-ip', 'help-apps', 'help-groups', 'help-rules', 'help-sub', 'help-sub-full', 'help-sub-fragment', 'help-sub-remote', 'help-logs'])
+  for (const need of ['help-network-ip', 'help-apps', 'help-groups', 'help-rules', 'help-home', 'help-network-mirror', 'help-sub', 'help-sub-full', 'help-sub-fragment', 'help-sub-remote', 'help-logs'])
     assert.ok(entries.some(b => b.getAttribute('data-help') === need), `the ${need} entry is required`);
   assert.equal(new Set(entries.map(b => b.getAttribute('data-help'))).size, entries.length, 'every entry keeps its own anchor');
   const dev = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
@@ -2726,42 +4317,49 @@ test('every help entry points at a unique anchor and the IP button round-trips',
     assert.equal(devIds.filter(id => id === target).length, 1, `${target} must be unique in the dev help block`);
     assert.equal(studioIds.filter(id => id === target).length, 1, `${target} must be unique in studio-help.html`);
   }
-  await e['overview-tab'].fire('click');
-  const ip = entries.find(b => b.getAttribute('data-help') === 'help-overview-ip');
-  const root = e['overview-help'], overview = e['help-overview'], paragraph = e['help-overview-ip'], back = e['help-back'];
-  assert.ok(back.hidden && !root.open && !overview.open && !root.hidden && root.closest('main'));
+  await e['network-tab'].fire('click');
+  e['rule-mirror'].open=true; await e['rule-mirror'].fire('toggle');
+  const ip = entries.find(b => b.getAttribute('data-help') === 'help-network-ip');
+  const root = e['network-help'], chapter = e['help-network'], paragraph = e['help-network-ip'], back = e['help-back'];
+  assert.ok(back.hidden && !root.open && !chapter.open && !root.hidden && root.closest('main'));
   ip.click();
   assert.ok(!back.hidden);
-  assert.ok(root.open && overview.open && !root.hidden && root.closest('main'));
+  assert.ok(root.open && chapter.open && !root.hidden && root.closest('main'));
   assert.ok(paragraph.classList.contains('help-flash'));
   // a second legal jump relocates and re-highlights while the first snapshot survives
-  const runtime = entries.find(b => b.getAttribute('data-help') === 'help-overview-runtime');
-  const runtimeParagraph = e['help-overview-runtime'];
-  runtime.click();
-  assert.ok(runtimeParagraph.classList.contains('help-flash'));  // the new target is highlighted
+  const mirror = entries.find(b => b.getAttribute('data-help') === 'help-network-mirror');
+  const mirrorParagraph = e['help-network-mirror'];
+  mirror.click();
+  assert.ok(mirrorParagraph.classList.contains('help-flash'));  // the new target is highlighted
   assert.ok(!paragraph.classList.contains('help-flash'));  // the old highlight is cleared
-  assert.ok(!back.hidden && root.open && overview.open);
+  assert.ok(!back.hidden && root.open && chapter.open);
   back.click();
   assert.ok(back.hidden);
-  assert.ok(!root.open && !overview.open && !root.hidden);
+  assert.ok(!root.open && !chapter.open && !root.hidden);
   assert.equal(f.window.document.activeElement, ip);  // the first snapshot still owns the round trip
   const commandsBefore = f.commands.length;
   for (const bad of ['help-missing-never', 'bad id', 'help-apps']) {  // help-apps lives on another page's root
     const trigger = f.window.document.createElement('button');
     trigger.type = 'button';
     trigger.setAttribute('data-help', bad);
-    e['overview-panel'].appendChild(trigger);
+    e['network-panel'].appendChild(trigger);
     trigger.click();
     trigger.remove();
     assert.ok(back.hidden && root.closest('main') && !root.open, `${bad} must have no side effects`);
   }
   assert.equal(f.commands.length, commandsBefore);
+  e['overview-tab'].click();
+  const runtime = entries.find(b => b.getAttribute('data-help') === 'help-overview-runtime');
+  runtime.click();
+  assert.ok(e['overview-help'].open && e['help-overview'].open && e['help-overview-runtime'].classList.contains('help-flash'));
+  back.click();
+  assert.equal(f.window.document.activeElement,runtime);
 });
 
 test('every page shows only its own help root; icon-less pages still jump, return and stay read-only', async () => {
   const f = fixture(); await loaded(f);
   const e = f.elements, back = e['help-back'];
-  const order = ['groups', 'rules', 'apps', 'subscriptions', 'logs', 'overview'];
+  const order = ['groups', 'rules', 'home', 'network', 'apps', 'subscriptions', 'logs', 'overview'];
   for (const p of order) {
     await e[p+'-tab'].fire('click');
     for (const q of order) assert.equal(e[q+'-help'].hidden, q !== p, `${q}-help visibility on the ${p} page`);
@@ -2788,6 +4386,16 @@ test('every page shows only its own help root; icon-less pages still jump, retur
   back.click();
   assert.ok(back.hidden && !e['rules-help'].open && !e['help-rules'].open, 'rules: the back button restores the fold');
   assert.equal(f.commands.length, rulesBefore, 'rules: jumping and returning read and write nothing');
+  e['settings-back'].click(); e['home-tab'].click();
+  const homeTrigger=e['home-panel'].querySelector('button[data-help="help-home"]');
+  const homeBefore=f.commands.length;
+  homeTrigger.click();
+  assert.ok(!back.hidden && e['home-help'].open && e['help-home'].open && flashed(e['help-home']));
+  assert.ok(e['rules-help'].hidden && !e['rules-help'].open);
+  back.click();
+  assert.ok(back.hidden && !e['home-help'].open && !e['help-home'].open);
+  assert.equal(f.window.document.activeElement,homeTrigger);
+  assert.equal(f.commands.length,homeBefore);
   // the subscriptions toolbar carries a real icon too: jump, return, no shell traffic
   await e['subscriptions-tab'].fire('click');
   await new Promise(resolve => setTimeout(resolve, 10));  // let the page's own async loads settle first: no flaky command counts
@@ -3058,7 +4666,7 @@ test('the version banner shows only on a confirmed mismatch and never acts on it
   assert.match(alert.textContent, /若重载后仍不一致，请退出管理器再打开/);
   assert.equal(f.elements['version-reload'].type, 'button');
   assert.equal(nav.replaces.length, 0, 'nothing reloads on its own');
-  for (const tab of ['groups-tab', 'rules-tab', 'apps-tab', 'subscriptions-tab', 'logs-tab']) {
+  for (const tab of ['groups-tab', 'rules-tab', 'home-tab', 'network-tab', 'apps-tab', 'subscriptions-tab', 'logs-tab']) {
     f.elements[tab].click();
     assert.ok(!alert.hidden, `the banner stays visible on ${tab}`);
   }
@@ -3156,8 +4764,8 @@ test('a confirmed mismatch freezes every configuration write, reads and checks k
   const shared = e['shared-enabled']; shared.checked = true; await shared.fire('change');
   assert.match(e.message.textContent, blocked);
   // home routes save (home.exec save - after the allowed check)
+  e['home-tab'].click(); await loaded(f);
   e['home-enabled'].checked = !e['home-enabled'].checked; await e['home-enabled'].fire('change');
-  e['rules-tab'].click(); await loaded(f);
   await e['home-save'].fire('click');
   assert.match(e['home-message'].textContent, blocked);
   assert.ok(f.commands.some(c => c.includes("home-settings.sh' 'check'")), 'validation still runs');
@@ -3175,7 +4783,7 @@ test('a confirmed mismatch freezes every configuration write, reads and checks k
   assert.match(e['sub-message'].textContent, blocked);
   assert.doesNotMatch(e['sub-message'].textContent, /日志/, 'the guard block adds no log-page hint');
   // policy restore via history (whitelist rpc restore)
-  await e['overview-tab'].fire('click'); await e.history.fire('click');
+  await enterHistory(f); await e.history.fire('click');
   e.backups.querySelector('button').click(); await loaded(f);
   assert.match(e.message.textContent, blocked);
   // not one configuration write was issued; reads, checks and service keep running
@@ -3211,6 +4819,107 @@ test('a forged version-mismatch stderr prefix never leaks through the update lan
   assert.match(e['sub-message'].textContent, /更新失败，请重读配置。/);
   assert.match(e['sub-message'].textContent, /日志/);
   assert.doesNotMatch(e['sub-message'].textContent, /另行记录|退出管理器|伪造/, 'no forged prefix leaks');
+});
+
+test('About is the eighth settings entry, survives help replacement and returns focus without reads', async () => {
+  const f=fixture(); await loaded(f); const e=f.elements, doc=f.window.document;
+  e['settings-tab'].click();
+  const entries=['apps','rules','home','network','core','logs','history','about'];
+  assert.deepEqual([...e['settings-menu'].children].map(b=>b.id),entries.map(id=>id+'-tab'));
+  for (const id of entries) {
+    const entry=e[id+'-tab'], panel=doc.getElementById(entry.getAttribute('aria-controls'));
+    assert.equal(doc.querySelectorAll('#'+entry.id).length,1);
+    assert.equal(doc.querySelectorAll('#'+panel.id).length,1);
+  }
+  assert.equal(e['about-title'].textContent,'Sing Box Studio');
+  const link=e['about-panel'].querySelector('a');
+  assert.equal(link.getAttribute('href'),'https://github.com/fsyllkn/sing-box-studio');
+  assert.equal(link.textContent,'项目主页');
+  assert.equal(link.getAttribute('onclick'),null);
+  const before=f.commands.length;
+  for (let i=0;i<3;i++) {
+    e['about-tab'].click();
+    assert.ok(!e['about-panel'].hidden && !e['about-panel'].inert && e['settings-panel'].hidden);
+    assert.equal(doc.activeElement,e['settings-back']);
+    assert.equal(doc.querySelector('nav [aria-pressed=true]').id,'settings-tab');
+    assert.ok(e['profile-toolbar'].hidden && e.message.hidden);
+    e['settings-back'].click();
+    assert.equal(doc.activeElement,e['about-tab']);
+    assert.ok(e['about-panel'].hidden && !e['settings-panel'].hidden);
+    assert.ok(!e['profile-toolbar'].hidden && !e.message.hidden);
+  }
+  await drainMicrotasks();
+  assert.equal(f.commands.length,before);
+  assert.deepEqual(f.autostartCalls.reads,[]);
+  const source=fs.readFileSync(path.join(webroot,'index.html'),'utf8');
+  const start=source.indexOf('    <details class="help" id="overview-help">');
+  assert.ok(start>source.indexOf('id="about-panel"'));
+  const built=source.slice(0,start)+fs.readFileSync(path.join(__dirname,'../studio-help.html'),'utf8')+source.slice(source.indexOf('  </main>',start));
+  const container=doc.createElement('div'); container.innerHTML=built;
+  for (const id of ['about-tab','about-panel','about-version'])
+    assert.equal(container.querySelectorAll('#'+id).length,1,id);
+});
+
+test('About shares truthful version projection with optional diagnostics and never reads on entry', async () => {
+  const versionMeta={version:'0.11.18',code:'1121'};
+  const states=[
+    [{versionMeta,versionProp:'version=0.11.18\nversionCode=1121\n'},'match','WebUI 0.11.18（1121）· 模块 0.11.18（1121）· 一致'],
+    [{versionMeta,versionProp:'version=0.11.19\nversionCode=1122\n'},'mismatch','WebUI 0.11.18（1121）· 模块 0.11.19（1122）· 不一致'],
+    [{versionMeta,versionProp:'fail'},'unknown','WebUI 0.11.18（1121）· 模块未确认'],
+    [{versionMeta,versionProp:'version=0.11.18\nversionCode=1121\nversionCode=1121\n'},'unknown','WebUI 0.11.18（1121）· 模块未确认'],
+    [{},undefined,'版本未确认']
+  ];
+  for (const diag of [false,true]) for (const [options,status,text] of states) {
+    const f=fixture({...options,diag}); await loaded(f); const e=f.elements;
+    assert.equal(f.window.document.documentElement.dataset.studioVersionStatus,status);
+    assert.equal(e['about-version'].textContent,text);
+    if (diag) assert.equal(e['diag-version'].textContent,text);
+    else assert.equal(e['diag-version'],null);
+    const before=f.commands.length, reads=f.calls.versionReads;
+    for (let i=0;i<3;i++) {
+      e['settings-tab'].click(); e['about-tab'].click();
+      assert.equal(e['about-version'].textContent,text);
+      assert.equal(e['version-alert'].hidden,status!=='mismatch');
+      e['settings-back'].click();
+    }
+    await drainMicrotasks();
+    assert.equal(f.commands.length,before);
+    assert.equal(f.calls.versionReads,reads);
+    assert.equal(f.calls.hotInstalls,undefined);
+  }
+});
+
+test('About preserves all editor drafts and restores page-specific toolbar and notices', async () => {
+  const f=fixture(); await loaded(f); const e=f.elements;
+  e['clear-visible'].click();
+  group(e); directRule(e);
+  e['home-tab'].click(); e['home-add'].click();
+  await openNetworkDrafts(f);
+  await e['subscriptions-tab'].fire('click');
+  e['sub-name'].value='未保存订阅'; e['sub-text'].value='未保存内容';
+  const ids=['apps','groups','rules','home','network'];
+  const nodes=ids.map(id=>e[id+'-panel']);
+  const drafts=[e['visible-count'].textContent,e.groups.innerHTML,e.rules.innerHTML,e['home-routes'].innerHTML];
+  for (const destination of ['settings','apps','groups','rules','home','network','subscriptions','logs']) {
+    e['settings-tab'].click(); e['about-tab'].click();
+    assert.ok(e['profile-toolbar'].hidden && e.message.hidden);
+    await e[destination+'-tab'].fire('click');
+    assert.ok(!e['profile-toolbar'].hidden);
+    assert.equal(e.message.hidden,['subscriptions','logs'].includes(destination));
+    assert.equal(e.reload.hidden,destination==='logs');
+    assert.equal(e['target'].parentElement.hidden,destination==='logs');
+    assert.equal(e['logs-title'].hidden,destination!=='logs');
+    assert.equal(e['logs-refresh'].hidden,destination!=='logs');
+  }
+  assert.deepEqual(ids.map(id=>e[id+'-panel']),nodes);
+  assert.deepEqual([e['visible-count'].textContent,e.groups.innerHTML,e.rules.innerHTML,e['home-routes'].innerHTML],drafts);
+  for (const id of ids) assert.ok(!e[id+'-dirty'].hidden,id+' draft');
+  assert.ok(!e['settings-dirty'].hidden);
+  assert.equal(e['network-strategy'].value,'prefer_ipv6');
+  assert.equal(e['mirror-prefix'].value,'https://mirror.example.org');
+  assert.equal(e['sub-name'].value,'未保存订阅');
+  assert.equal(e['sub-text'].value,'未保存内容');
+  assert.equal(f.saves.length,0);
 });
 
 test('runtime diagnostics header shows the version trio and reads the hot-install record once per open', async () => {
@@ -3277,4 +4986,41 @@ test('the diagnostics header renders mismatch and unknown states and maps only t
   e4['studio-diag'].open = true; await e4['studio-diag'].fire('toggle');
   await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(e4['diag-install'].textContent, '上次热安装记录：等待激活。');
+});
+
+
+test('core identity reads on entry and refresh without touching drafts or autostart', async()=>{
+  const f=fixture(); await loaded(f); const e=f.elements;
+  e['clear-visible'].click(); await drainMicrotasks();
+  assert.ok(!e['apps-dirty'].hidden);
+  const appDraft=e.count.textContent;
+  e['settings-tab'].click(); e['network-tab'].click();
+  e['network-strategy'].value='prefer_ipv6'; await e['network-strategy'].fire('change');
+  e['rule-mirror'].value='https://draft.example'; await e['rule-mirror'].fire('input');
+  assert.ok(!e['network-dirty'].hidden);
+  const unchangedDrafts=()=>{
+    assert.equal(e.count.textContent,appDraft);assert.ok(!e['apps-dirty'].hidden);
+    assert.equal(e['network-strategy'].value,'prefer_ipv6');assert.equal(e['rule-mirror'].value,'https://draft.example');
+    assert.ok(!e['network-dirty'].hidden);
+  };
+  unchangedDrafts();
+  assert.deepEqual(f.coreCalls,[]);
+  e['settings-tab'].click(); await drainMicrotasks();
+  assert.deepEqual(f.coreCalls,[]);
+  e['core-tab'].click(); await drainMicrotasks();
+  assert.deepEqual(f.coreCalls,['core.status']);
+  assert.equal(e['core-identity-current'].textContent,'未安装');
+  assert.equal(e['core-identity-builtin'].textContent,'1.2.3');
+  unchangedDrafts();
+  assert.equal(f.window.document.querySelectorAll('#core-identity').length,1);
+  const saves=f.saves.length, checks=f.checks.length;
+  e['core-identity-refresh'].click(); await drainMicrotasks();
+  assert.deepEqual(f.coreCalls,['core.status','core.status']);
+  unchangedDrafts();
+  assert.equal(f.saves.length,saves); assert.equal(f.checks.length,checks);
+  assert.deepEqual(f.autostartCalls.saves,[]);
+  assert.deepEqual(f.autostartCalls.reads,['autostart.status']);
+  e['settings-back'].click(); await drainMicrotasks();
+  assert.equal(e['core-identity-current'].textContent,'未确认，请刷新。');
+  unchangedDrafts();
 });

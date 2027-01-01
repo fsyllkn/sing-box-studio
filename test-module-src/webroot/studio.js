@@ -69,8 +69,9 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
     opts.push(['reject','拒绝连接']);
     const value = key(current);
     const el = select('target-choice', '出站', opts, value);
-    return () => {
+    return (allowMissing = false) => {
       const v = el.value;
+      if (!v && allowMissing) return null;
       if (!v) throw Error('请重新选择有效出站');
       return v === 'reject' ? {kind:'reject'} : v.startsWith('b:') ? {kind:'builtin',tag:v.slice(2)} : {kind:'custom',id:v.slice(2)};
     };
@@ -125,7 +126,7 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
     return result;
   }
   function appPicker(container, initial, editing) {
-    const {apps,intercepted} = appDirectory();
+    const {apps,intercepted,createAppIcon} = appDirectory();
     const directory = new Map(apps.filter(app => intercepted.has(app.packageName)).map(app => [app.packageName,app]));
     const picked = new Set(initial);
     for (const pkg of picked) if (!directory.has(pkg)) directory.set(pkg,{packageName:pkg,label:pkg,installed:false,searchKey:pkg.toLowerCase()});
@@ -192,7 +193,7 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
         const subtitle = [app.label === pkg ? '' : pkg,state].filter(Boolean).join(' · ');
         if (subtitle) text.append(node('small',subtitle));
         annotate(text,pkg);
-        row.append(box,text); list.append(row);
+        row.append(box,createAppIcon(app),text); list.append(row);
       }
       if (matches.length > limit) list.append(button(`显示更多（${limit}/${matches.length}）`,()=>{limit+=40;render();}));
       if (!matches.length) list.append(node('small',!intercepted.size ? '白名单为空，请先在应用页勾选并保存。' : '没有匹配的应用'));
@@ -220,7 +221,7 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
     }).catch(() => { info.textContent='已有出站读取失败，仍可选择应用。'; });
     return () => {
       const packages = [...picked];
-      if (!packages.length) throw Error('请至少选择一个 App');
+      if (!packages.length) return {packages,label:''};
       const first = directory.get(packages[0]).label.replace(/[\x00-\x1f\x7f]/g,'').trim() || packages[0];
       const label = Array.from(first).slice(0,42).join('');
       return {packages,label:packages.length > 1 ? `${label} 等 ${packages.length} 个 App` : label};
@@ -228,7 +229,7 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
   }
   function ruleEditor(r, copy = false) {
     edit(!r ? '添加规则' : copy ? '复制规则' : '编辑规则', () => {
-      const name = nameField(copy ? r.name+' 副本' : r?.name);
+      const name = input('entry-name', '名称', copy ? r.name+' 副本' : r?.name || '');
       const type = select('rule-type','匹配类型',Object.entries(types),r?.type);
       const wasApp = r?.type === 'package_name';
       const values = input('rule-values','匹配值 · 每行一个，任一命中', wasApp ? '' : r?.values.join('\n') || '', true);
@@ -255,10 +256,11 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
       return () => {
         const selection = type.value === 'package_name' ? readApps() : null;
         const list = selection ? selection.packages : lines(values);
-        if (!list.length) throw Error('至少填写一个匹配值');
-        if (type.value === 'rule_set' && list.some(v => !catalog.ruleSets.includes(v))) throw Error('存在未知规则集');
-        if (['domain','domain_suffix'].includes(type.value) && list.some(v => /[\s/:*?#]/.test(v))) throw Error('请仅填写域名，不带协议、路径或通配符');
-        const result = {name:selection && !$('entry-name').value.trim() ? selection.label : name(),enabled:enabled.checked,type:type.value,values:list,target:target(),priority:selection ? 'high' : priority.value};
+        const result = {name:name.value,enabled:enabled.checked,type:type.value,values:list,
+          target:target(true),priority:selection ? 'high' : priority.value};
+        const [issue] = window.StudioRulesEditor.validate(result, catalog);
+        if (issue) throw Error(issue.message);
+        result.name = name.value.trim() || selection.label;
         if (!r || copy) policy.rules.push({id:uid(),...result}); else Object.assign(r,result);
       };
     });
@@ -271,11 +273,10 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
       const sources = node('div',null,'chips');
       $('fields').append(node('small','Test 节点来源 · 可多选'),sources);
       const choices = [];
-      for (const p of catalog.providers) {
+      for (const o of window.StudioGroupSources.options(catalog.providers,g?.sources)) {
         const label = node('label'), box = node('input'); box.type = 'checkbox';
-        box.disabled = !p.enabled || p.tag.includes('/') || catalog.providers.filter(q => q.tag === p.tag).length !== 1;
-        box.checked = !box.disabled && (g?.sources==='all' || !!g?.sources.includes(p.tag));
-        label.append(box,node('span',p.tag+(box.disabled ? ' · 不可用' : ''))); sources.append(label); choices.push([p.tag,box]);
+        box.disabled = o.disabled; box.checked = o.checked;
+        label.append(box,node('span',o.tag+(o.disabled ? ' · 不可用' : ''))); sources.append(label); choices.push([o.tag,box]);
       }
       if (builtin) {
         all.onchange = () => { sources.hidden = all.checked; };
@@ -304,8 +305,8 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
         const renaming = g && !copy && title !== g.name;
         const disabling = g && !copy && g.enabled && !enabled.checked;
         const homeRoutes = renaming || disabling ? homeRefs(g.name) : [];
-        if (homeRoutes === null) throw Error('回家路由尚未载入，请先到规则页重新读取后再修改分组。');
-        if (renaming && homeRoutes.length) throw Error('该分组仍被回家路由引用，请先在规则页删除对应路由或更换出站并保存，再修改名称。');
+        if (homeRoutes === null) throw Error('回家路由尚未载入，请先到「设置 → 回家与内网」重新读取后再修改分组。');
+        if (renaming && homeRoutes.length) throw Error('该分组仍被回家路由引用，请先在「设置 → 回家与内网」删除对应路由或更换出站并保存，再修改名称。');
         if (disabling && (references(g).length || homeRoutes.length)) throw Error('分组仍被规则、应用或回家路由引用，请先更换对应出站或删除回家路由。');
         const result = {type:'selector',name:title,sources:selected,enabled:enabled.checked,interrupt_exist_connections:interrupt.checked,
           filter:{mode:mode.value,match:'any',ignore_case:ignore.checked,include:lines(include),exclude:lines(exclude)}};
@@ -315,11 +316,12 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
   }
   function removeGroup(g) {
     const routes = homeRefs(g.name);
-    if (!routes) { changed('回家路由尚未载入，请先到规则页重新读取后再删除分组。'); return; }
+    if (!routes) { changed('回家路由尚未载入，请先到「设置 → 回家与内网」重新读取后再删除分组。'); return; }
     if (routes.length) {
       edit('先解除回家路由引用', () => {
-        $('fields').append(node('small',`「${g.name}」仍被回家路由引用：${routes.join('、')}。请先到规则页 → 回家与内网，删除对应路由或更换出站，点击「保存路由」后再删除分组。`),
-          button('前往规则页',()=>{ dialog.close(); $('rules-tab').click(); }));
+        $('fields').append(node('small',`「${g.name}」仍被回家路由引用：${routes.join('、')}。请先到「设置 → 回家与内网」，删除对应路由或更换出站，点击「保存路由」后再删除分组。`),
+          button('前往回家与内网',()=>{ dialog.close(); $('home-tab').click(); }));
+        if (references(g).length) $('fields').append(button('前往规则页',()=>{ dialog.close(); $('rules-tab').click(); }));
         return () => {};
       });
       return;
@@ -400,8 +402,15 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
     renderBuiltins();
     $('matches').replaceChildren(); $('rules').replaceChildren();
     $('policy-enabled').checked = policy.enabled;
-    const seen = new Map();
     const {apps,intercepted} = appDirectory();
+    const warnings = new Map();
+    for (const finding of window.StudioRulesEditor.annotate(policy, original, intercepted)) {
+      if (finding.section !== 'rules') continue;
+      const rule = policy.rules[finding.index];
+      // Keep the last duplicate and append the takeover warning, as before.
+      if (finding.kind === 'duplicate') warnings.set(rule, finding.message);
+      if (finding.kind === 'takeover') warnings.set(rule, (warnings.get(rule) || '') + ' ' + finding.message);
+    }
     const labels = new Map(apps.map(app => [app.packageName,app.label]));
     const part = (title,count) => {
       const head = node('div',null,'rule-part');
@@ -446,12 +455,7 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
       box.append(ruleLine(types[r.type],r.target));
       const detail = r.type === 'package_name' ? `${r.values.length} 个 App` : r.values.join('、');
       box.append(node('small',detail,'rule-detail'));
-      let conflict = '';
-      if (r.enabled) for (const value of r.values) {
-        const k = r.type+':'+value;
-        if (seen.has(k)) conflict = '有相同匹配值，先命中「'+seen.get(k)+'」'; else seen.set(k,r.name);
-      }
-      if (r.type === 'package_name' && r.enabled && r.values.some(pkg=>!intercepted.has(pkg))) conflict += ' 有未接管的 App，请在应用页勾选并保存。';
+      const conflict = warnings.get(r);
       if (conflict) box.append(node('small',conflict,'warning'));
       const extra = node('div',null,'actions rule-extra'); extra.hidden = true;
       extra.append(button('复制',()=>ruleEditor(r,true)));
@@ -561,20 +565,7 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
   // network.lan_packages list plus the legacy apps[].lan flags (including
   // clearing an old flag) - while the takeover list lives in whitelist.js.
   function dirty(section) {
-    if (section==='groups' && JSON.stringify(policy.builtins)!==JSON.stringify(original.builtins)) return true;
-    if (section === 'network')
-      return JSON.stringify(policy.network?.ip_strategy || null) !== JSON.stringify(original.network?.ip_strategy || null);
-    if (section === 'apps') {
-      // Records deleted by a rules-page draft are the rules page's change:
-      // compare the LAN flag only for records still standing in the draft.
-      const draftLan = new Map(policy.apps.map(a => [a.package, a.lan === true]));
-      return JSON.stringify(policy.network?.lan_packages || []) !== JSON.stringify(original.network?.lan_packages || []) ||
-        original.apps.some(a => draftLan.has(a.package) && draftLan.get(a.package) !== (a.lan === true));
-    }
-    if (section === 'rules')
-      return JSON.stringify(policy.rules) !== JSON.stringify(original.rules) ||
-        JSON.stringify(policy.apps.map(a => [a.package, a.mode, a.target])) !== JSON.stringify(original.apps.map(a => [a.package, a.mode, a.target]));
-    return JSON.stringify(policy[section]) !== JSON.stringify(original[section]);
+    return window.StudioPolicyScope.dirty(policy, original, section);
   }
   // Overlay exactly one section on the last committed revision. A draft on
   // another page never rides the request, even when it is malformed:
@@ -587,71 +578,11 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
   //   (a rules-page edit or deletion never travels) - paired with the
   //   committed strategy.
   function candidate(section) {
-    const lanOf = list => new Map(list.map(a => [a.package, a.lan === true]));
-    if (section === 'network') {
-      const next = {...original};
-      const strategy = policy.network?.ip_strategy;
-      const lan = original.network?.lan_packages;
-      if (strategy || lan?.length) next.network = {...(strategy ? {ip_strategy: strategy} : {}), ...(lan?.length ? {lan_packages: lan} : {})};
-      else delete next.network;
-      return next;
-    }
-    const next = {...original, [section]:policy[section]};
-    if (section==='groups' && policy.builtins) next.builtins = policy.builtins;
-    if (section === 'rules') {
-      const committedLan = lanOf(original.apps);
-      next.apps = policy.apps.map(a => {
-        const copy = {...a};
-        if (committedLan.get(a.package)) copy.lan = true; else delete copy.lan;
-        return copy;
-      });
-    }
-    if (section === 'apps') {
-      // The LAN draft applies only to records still standing in the draft;
-      // one deleted by a rules-page edit keeps its committed shape.
-      const draftLan = new Map(policy.apps.map(a => [a.package, a.lan === true]));
-      next.apps = original.apps.map(a => {
-        if (!draftLan.has(a.package)) return {...a};
-        const copy = {...a};
-        if (draftLan.get(a.package)) copy.lan = true; else delete copy.lan;
-        return copy;
-      });
-      const strategy = original.network?.ip_strategy;
-      const lan = policy.network?.lan_packages;
-      if (strategy || lan?.length) next.network = {...(strategy ? {ip_strategy: strategy} : {}), ...(lan?.length ? {lan_packages: lan} : {})};
-      else delete next.network;
-    }
-    for (const k of ['apps','rules']) for (const item of next[k]) {
-      if (item.target?.kind !== 'custom') continue;
-      const g = next.groups.find(g => g.id === item.target.id);
-      if (g && (g.enabled || item.enabled === false)) continue;
-      if (section === 'groups') throw Error('请先在规则页更换「'+(item.name || item.package)+'」的出站并保存。');
-      const draft = policy.groups.find(g => g.id === item.target.id);
-      throw Error('请先到分组页启用并保存「'+(draft?.name || '引用的分组')+'」，再保存本页。');
-    }
-    return next;
+    return window.StudioPolicyScope.candidate(policy, original, section);
   }
   function committed(section, saved) {
     original = clone(saved);
-    if (section==='groups') policy.builtins = saved.builtins;
-    if (section === 'network') {
-      // Only the strategy commits here: an unsaved LAN draft keeps riding
-      // the draft policy untouched, exactly as it was.
-      const lan = policy.network?.lan_packages;
-      const strategy = saved.network?.ip_strategy;
-      if (strategy || lan?.length) policy.network = {...(strategy ? {ip_strategy: strategy} : {}), ...(lan?.length ? {lan_packages: lan} : {})};
-      else delete policy.network;
-    } else if (section === 'rules') {
-      // The rule draft and the legacy record edits commit; the LAN drafts
-      // stay unsaved on top of the saved records.
-      const draftLan = new Map(policy.apps.map(a => [a.package, a.lan === true]));
-      policy.apps = saved.apps.map(a => {
-        const copy = {...a};
-        if (draftLan.get(a.package)) copy.lan = true; else delete copy.lan;
-        return copy;
-      });
-      policy.rules = saved.rules;
-    } else if (section !== 'packages') policy[section] = saved[section];
+    policy = window.StudioPolicyScope.committed(policy, section, saved);
     $('backups').replaceChildren(); refresh();
   }
   // Draft setters for the overview strategy select and the per-app LAN
@@ -682,63 +613,8 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
     refresh();
     return true;
   }
-  // FakeIP forcing mirrors the assembled route order of policy-routes.sh:
-  // high-priority rules, then legacy overrides, then the template (with
-  // every policy app - follow included - stripped from it), then normal
-  // rules. The first unconditional package rule wins, so an earlier direct
-  // or reject hit preempts every later selector and the package never
-  // falls through; only after that first hit is the effective outbound
-  // checked against the live selectors (an enabled custom group or a
-  // built-in selector). A disabled custom group never builds at all, so it
-  // never marks, and the master switch off leaves the plain template and
-  // marks nothing. This states a configuration expectation, never proof of
-  // the running core.
-  const UNBUILT = Symbol('unbuilt');
-  function outboundTag(t) {
-    if (t.kind === 'custom') {
-      const g = policy.groups.find(g => g.id === t.id);
-      return g?.enabled === true ? g.name : UNBUILT;
-    }
-    return t.kind === 'reject' ? null : t.tag;
-  }
-  function resolveOutbound(pkg) {
-    if (!policy.enabled) return undefined;
-    let hit;
-    const take = out => { if (hit === undefined) hit = out; };
-    for (const r of policy.rules) {
-      if (hit !== undefined) break;
-      if (r.priority === 'high' && r.enabled && r.type === 'package_name' && r.values.includes(pkg)) take(outboundTag(r.target));
-    }
-    for (const a of policy.apps) {
-      if (a.mode === 'override' && a.package === pkg) { take(outboundTag(a.target)); break; }
-    }
-    if (hit === undefined && templateIndex && !policy.apps.some(a => a.package === pkg))
-      take(templateIndex.get(pkg));
-    for (const r of policy.rules) {
-      if (hit !== undefined) break;
-      if (r.priority !== 'high' && r.enabled && r.type === 'package_name' && r.values.includes(pkg)) take(outboundTag(r.target));
-    }
-    return hit;
-  }
-  function selectorLive(tag) {
-    return tag != null && ((catalog?.groups || []).some(g => g.tag === tag && g.type === 'selector') ||
-      policy.groups.some(g => g.enabled === true && g.name === tag));
-  }
   function appNetwork(pkg) {
-    const a = policy.apps.find(x => x.package === pkg);
-    // The LAN switch follows the first pure package rule like the FakeIP
-    // marker, but with a weaker bar: any hit except an explicit direct or
-    // reject allows the restriction - no rule at all (a plain managed
-    // package riding the default outbound, apps and rules empty and no
-    // template hit included) allows it too. Which packages actually get
-    // the switch is gated by the takeover list in the app page, so an
-    // unmanaged legacy follow app never shows one.
-    const out = resolveOutbound(pkg);
-    const direct = out != null && out !== UNBUILT &&
-      (catalog?.groups || []).some(g => g.tag === out && g.type === 'direct');
-    return {mode:a?.mode, forced:selectorLive(out),
-      lan:(a?.lan === true) || (policy.network?.lan_packages || []).includes(pkg),
-      lanAllowed:out !== null && !direct};
+    return window.StudioAppNetwork.project(policy, catalog, templateIndex, pkg);
   }
   $('add-rule').onclick = () => ruleEditor(); $('add-group').onclick = () => groupEditor();
   for (const {group} of window.studioPresets || []) {
@@ -756,3 +632,142 @@ window.createStudio = function (changed, appDirectory, readAppRoutes, homeRefs) 
     get policy(){return policy;},
     get modified(){return ['enabled','rules','groups','network','apps'].some(dirty);} };
 };
+
+// Boot autostart toggle: rides the read-only root bridge (window.StudioBridge,
+// defined by root-bridge.js - the built page loads it ahead of this file, so
+// it is already in place when this runs). Every core management entry - the first one
+// included - reads autostart.status once while the state is still unknown and
+// neither a read nor a save is in flight: a single-flight read that is never
+// duplicated by re-entering while it runs. Only a strict boolean payload
+// counts: the first failure stays silent with the honest unknown keeping the
+// box locked, and a success makes the state known, so later entries never
+// re-read. Every flip is one saveAutostart flight: the box locks for the
+// whole round trip, later flips while a save is pending roll straight back to
+// the in-flight state, and the receipt only counts as a success when it is
+// exactly the requested boolean. An explicit autostart.unavailable restores
+// the confirmed value with this page's fixed Chinese; every outcome the page
+// cannot verify - an autostart.uncertain rejection, a non-boolean or
+// mismatched success receipt - is a result unknown: the state line shows
+// 未知 at once, the box locks, exactly one read-only recheck runs
+// (re-entering during it never duplicates it, and the page never rewrites on
+// its own), its success shows the backend value and clears the stale hint,
+// and its failure keeps the unknown and the hint so a later entry reads
+// again. Only fixed Chinese is ever rendered - no confirmation, no retry,
+// and never any rejection cargo.
+(function () {
+  'use strict';
+  const box = document.getElementById('autostart-toggle');
+  const state = document.getElementById('autostart-state');
+  const hint = document.getElementById('autostart-hint');
+  if (!box || !state || !hint) return;
+  const requireVersionGuard = !!document.querySelector('meta[name="studio-build-id"]');
+  const UNAVAILABLE = '开机自启动开关暂不可用。';
+  const UNCERTAIN = '开机自启动保存结果未知，请重新读取以确认。';
+  let known = false, applied = false, reading = false, saving = false, pending = false;
+  function note(text, error) {
+    hint.textContent = text || '';
+    hint.className = 'notice' + (error ? ' error' : '');
+    hint.hidden = !text;
+  }
+  // via reaches the bridge and turns a missing bridge or a synchronous throw
+  // from the method itself into a plain rejection - the caller only ever sees
+  // a promise.
+  function via(method, arg) {
+    const bridge = window.StudioBridge;
+    if (!bridge || typeof bridge[method] !== 'function') return Promise.reject(new Error(UNAVAILABLE));
+    try { return Promise.resolve(bridge[method](arg)); } catch (error) { return Promise.reject(error); }
+  }
+  function show(enabled) {
+    known = true;
+    applied = enabled;
+    box.checked = enabled;
+    state.textContent = enabled ? '已开启' : '未开启';
+    box.disabled = false;
+  }
+  // A status read only counts when it carries a strict boolean; anything else
+  // (missing payload, string, number) stays a silent unknown exactly like a
+  // rejected read - a value is never guessed.
+  function readArrived(data) {
+    if (!data || typeof data.enabled !== 'boolean') return;
+    show(data.enabled);
+    note('');  // a landed value retires whatever stale hint was up
+  }
+  // The one single-flight reader behind both core management entries and the
+  // post-uncertain recheck: while a read is in flight nothing starts another.
+  function readStatus() {
+    if (reading) return;
+    reading = true;
+    via('read', 'autostart.status').then(readArrived, () => {})
+      .finally(() => { reading = false; });
+  }
+  // A core management entry reads only while the state is still unknown and neither
+  // a read nor a save is in flight; a known state never re-reads.
+  function entry() {
+    if (known || reading || saving) return;
+    readStatus();
+  }
+  // The save outcome is unknown: show 未知 at once, lock the box, and run
+  // exactly one read-only recheck - never an automatic rewrite.
+  function resultUnknown() {
+    known = false;
+    box.checked = false;
+    state.textContent = '未知';
+    box.disabled = true;
+    note(UNCERTAIN, true);
+    readStatus();
+  }
+  const panel = box.closest('section');
+  panel.addEventListener('studio:enter', entry);
+  box.addEventListener('change', () => {
+    if (saving) { box.checked = pending; return; }   // a flight is pending: ignore later flips
+    if (!known) { box.checked = false; return; }     // state still unknown: nothing to save
+    if (panel.hidden || panel.inert) { box.checked = applied; return; }
+    if (requireVersionGuard) {
+      try {
+        if (typeof window.__studioGuardConfigWrite !== 'function') throw Error();
+        window.__studioGuardConfigWrite('保存开机自启动');
+      } catch (_) {
+        box.checked = applied;
+        note('无法核对 WebUI 与模块版本或版本不匹配，未保存开机自启动。', true);
+        return;
+      }
+    }
+    const before = applied;                         // the confirmed state before this flip
+    const wanted = box.checked;                     // the strict boolean being requested
+    saving = true; pending = wanted; box.disabled = true;
+    via('saveAutostart', wanted)
+      .then(ok => {
+        // Only the exact requested boolean is a verifiable success; any other
+        // receipt (non-boolean, mismatched) leaves the result unknown.
+        if (ok !== wanted) { resultUnknown(); return; }
+        show(ok);
+        note(ok ? '开机自启动已开启。' : '开机自启动已关闭。');
+      })
+      .catch(error => {
+        if (error && error.code === 'autostart.unavailable') {
+          show(before);
+          note(UNAVAILABLE, true);
+          return;
+        }
+        // uncertain and every other unrecognizable outcome: the result is
+        // unknown, never a claimed success or failure.
+        resultUnknown();
+      })
+      .finally(() => {
+        saving = false;
+        box.disabled = !known;
+      });
+  });
+})();
+
+// Identity reads belong only to the existing core management subpage.
+(() => {
+  const identity = window.StudioCoreView.mount(document, key => window.StudioBridge.read(key));
+  if (window.StudioCoreActions && typeof window.StudioCoreActions.mount === 'function')
+    window.StudioCoreActions.mount(document, {
+      bridge: window.StudioBridge,
+      pins: window.StudioCorePins,
+      confirm: text => window.confirm(text),
+      onApplied: () => identity.invalidate()
+    });
+})();

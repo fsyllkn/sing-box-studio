@@ -16,13 +16,13 @@ const count = points => points.trim() ? points.trim().split(' ').length : 0;
 // WebSocket so one deterministic step drives connect, frames and backoff.
 function fixture(panel = {port: 9090, secret: false}, options = {}) {
   const html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
-  // Mirrors the build: the live-rate section lands right before the global
-  // IP policy section, the AI egress section right before the shared one;
+  // Mirrors the build: the live-rate section lands at its own slot, the AI egress section right before the shared one;
   // only the rate widget is driven here.
-  const trafficSlot = '      <div class="ovs">\n        <div class="toolbar"><h2>全局 IP 策略</h2>';
+  const trafficSlot = '      <!-- studio-traffic -->';
   const sharedSlot = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
+  for (const slot of [trafficSlot, sharedSlot]) assert.equal(html.split(slot).length, 2);
   const injected = html
-    .replace(trafficSlot, fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd() + '\n' + trafficSlot)
+    .replace(trafficSlot, fs.readFileSync(path.join(__dirname, '../studio-traffic.html'), 'utf8').trimEnd())
     .replace(sharedSlot, fs.readFileSync(path.join(__dirname, '../studio-link.html'), 'utf8').trimEnd() + '\n' + sharedSlot);
   assert.notEqual(injected, html);
   const window = new Window({ settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true } });
@@ -51,20 +51,28 @@ function fixture(panel = {port: 9090, secret: false}, options = {}) {
   let respond = options.respond || (() => '{"uploadTotal":0,"downloadTotal":0}');
   if (options.pref !== undefined) window.localStorage.setItem('studio.traffic.enabled', options.pref);
   if (options.storage) Object.defineProperty(window, 'localStorage', { value: options.storage, configurable: true });
-  const widget = window.createStudioTraffic({
-    rootExec: async (command, timeoutMs) => {
-      calls.push([command, timeoutMs]);
-      const value = await respond();
-      return value;
-    },
-    scripts: '/data/adb/modules/A_sh_singbox_studio/scripts/',
+  const looked = [];  // proves the widget resolves elements through deps.lookup
+  const deps = {
     state: () => state.service,
-    page: () => state.page,
-    hidden: () => state.hidden,
     panel: () => panel,
     interval: options.interval ?? 2000, timeoutMs: options.timeoutMs ?? 500,
     backoffMs: options.backoffMs ?? 1000, backoffCapMs: options.backoffCapMs ?? 30000,
-  });
+  };
+  if (options.modernDeps) {  // the new dependency set: no page, no hidden, no rootExec
+    deps.active = options.active || (() => state.page === 'overview' && !state.hidden);
+    deps.lookup = id => { looked.push(id); return document.getElementById(id); };
+    if (options.readTotals) deps.readTotals = options.readTotals;
+  } else {
+    deps.rootExec = async (command, timeoutMs) => {
+      calls.push([command, timeoutMs]);
+      const value = await respond();
+      return value;
+    };
+    deps.scripts = '/data/adb/modules/A_sh_singbox_studio/scripts/';
+    deps.page = () => state.page;
+    deps.hidden = () => state.hidden;
+  }
+  const widget = window.createStudioTraffic(deps);
   const fire = async () => {
     for (let guard = 0; guard < 64; guard++) {
       const due = [...timers.entries()].filter(([, t]) => t.due <= clock).sort((a, b) => a[1].due - b[1].due);
@@ -74,7 +82,7 @@ function fixture(panel = {port: 9090, secret: false}, options = {}) {
     assert.fail('timer storm: backoff never settles');
   };
   return {
-    elements, calls, state, widget, panel, sockets, window,
+    elements, calls, looked, state, widget, panel, sockets, window,
     setRespond: fn => { respond = fn; },
     pending: () => timers.size,
     async step(ms) { clock += ms; await fire(); },
@@ -412,4 +420,85 @@ test('a broken localStorage degrades to memory: the default stays on and the tog
     await f.flip(true);
     assert.equal(f.sockets.length, 2);  // and back on, still without storage
   } finally { f.widget.stop(); }
+});
+
+test('active/lookup deps replace page/hidden/rootExec; repeated ticks, pause and idempotent destroy', async () => {
+  let visible = true;
+  const reads = [];
+  const f = fixture({port: 9090, secret: false}, {
+    modernDeps: true,
+    active: () => visible,
+    readTotals: () => { reads.push(1); return {uploadTotal: 0, downloadTotal: 0}; },
+  });
+  try {
+    await f.start();
+    assert.equal(f.sockets.length, 1);  // connected through the new deps alone
+    assert.ok(f.looked.includes('traffic-enabled'));  // every element came from deps.lookup
+    f.widget.tick(); f.widget.tick(); f.widget.tick();  // repeated ticks never double-connect
+    await settle();
+    assert.equal(f.sockets.length, 1);
+    assert.equal(f.pending(), 1);  // exactly one silence watchdog, no duplicates
+    f.sockets[0].open();
+    f.sockets[0].message({up: 102400, down: 204800});
+    assert.equal(f.elements['traffic-up'].textContent, '100 KB/s');
+    visible = false;  // the app went to the background
+    f.widget.tick();
+    assert.equal(f.sockets[0].readyState, 3);  // actively closed
+    assert.equal(f.pending(), 0);
+    assert.equal(f.elements['traffic-up'].textContent, '—');
+    visible = true;  // back in the foreground: resuming reconnects
+    f.widget.tick();
+    assert.equal(f.sockets.length, 2);
+    f.sockets[1].open();
+    f.sockets[1].message({up: 204800, down: 409600});
+    assert.equal(f.elements['traffic-up'].textContent, '200 KB/s');
+    f.widget.pause();  // the exposed pause stops exactly like a visibility flip
+    assert.equal(f.sockets[1].readyState, 3);
+    assert.equal(f.pending(), 0);
+    assert.equal(f.elements['traffic-up'].textContent, '—');
+    f.widget.tick();  // and tick resumes again under the same conditions
+    assert.equal(f.sockets.length, 3);
+    f.sockets[2].open();
+    f.sockets[2].message({up: 51200, down: 0});
+    assert.equal(f.elements['traffic-up'].textContent, '50.0 KB/s');
+    assert.equal(reads.length, 0);  // a token-less panel never touches readTotals
+    f.widget.destroy();  // teardown
+    assert.equal(f.sockets[2].readyState, 3);
+    assert.equal(f.pending(), 0);
+    assert.equal(f.elements['traffic-up'].textContent, '—');
+    assert.equal(f.elements['traffic-up-line'].getAttribute('points'), '');
+    f.sockets[2].message({up: 999999, down: 999999});  // a late frame from the dead socket
+    assert.equal(f.elements['traffic-up'].textContent, '—');
+    f.widget.tick();  // no reopen after destroy
+    await f.flip(true);  // the unbound toggle change is a no-op
+    await f.step(30000);  // nothing ever reconnects
+    assert.equal(f.sockets.length, 3);
+    assert.equal(reads.length, 0);
+    f.widget.destroy();  // idempotent
+    f.widget.destroy();
+  } finally { f.widget.destroy(); }
+});
+
+test('secret mode readTotals: destroy while the read is in flight discards it and the chain', async () => {
+  const reads = [];
+  const f = fixture({port: 9090, secret: true}, {
+    modernDeps: true,
+    active: () => true,
+    readTotals: () => new Promise(resolve => reads.push(resolve)),
+  });
+  try {
+    await f.start();
+    assert.equal(f.sockets.length, 0);  // a secret still never means a token-less socket
+    assert.equal(reads.length, 1);  // the first snapshot went through deps.readTotals
+    f.widget.destroy();  // destroyed while the read is still in flight
+    reads[0]({uploadTotal: 409600, downloadTotal: 819200});  // the late result lands
+    await settle();
+    assert.equal(f.elements['traffic-up'].textContent, '—');  // discarded
+    assert.equal(f.elements['traffic-up-line'].getAttribute('points'), '');
+    assert.equal(f.pending(), 0);  // the poll chain never restarts
+    f.widget.tick();  // tick after destroy must not reopen either
+    await f.step(30000);
+    assert.equal(reads.length, 1);  // no second read, ever
+    f.widget.destroy();  // idempotent
+  } finally { f.widget.destroy(); }
 });

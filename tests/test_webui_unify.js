@@ -18,15 +18,14 @@ const html = read('test-module-src/webroot/index.html');
 const help = read('studio-help.html');
 const copy = JSON.parse(read('studio-copy.json'));
 
-// Mirrors build-studio.py: the live-rate section injects right before the
-// global IP policy section, the AI egress section right before the shared
+// Mirrors build-studio.py: the live-rate section injects at its own slot, the AI egress section right before the shared
 // one - each anchor found exactly once.
 const injectWidgets = text => {
-  const trafficSlot = '      <div class="ovs">\n        <div class="toolbar"><h2>全局 IP 策略</h2>';
+  const trafficSlot = '      <!-- studio-traffic -->';
   const sharedSlot = '      <div class="ovs"><label class="master">热点与 USB 共享代理';
   for (const slot of [trafficSlot, sharedSlot]) assert.equal(text.split(slot).length - 1, 1, `anchor drift: ${JSON.stringify(slot)}`);
   return text
-    .replace(trafficSlot, read('studio-traffic.html').trimEnd() + '\n' + trafficSlot)
+    .replace(trafficSlot, read('studio-traffic.html').trimEnd())
     .replace(sharedSlot, read('studio-link.html').trimEnd() + '\n' + sharedSlot);
 };
 
@@ -56,17 +55,22 @@ test('protected layout and color invariants survive the unification', () => {
   assert.match(css, /dialog\s*\{[^}]*overflow-y:\s*auto/, 'long dialogs scroll inside their box');
 });
 
-test('six pages wire navigation, dirty hints and dialogs', () => {
+test('four top pages wire navigation, dirty hints and dialogs', () => {
   const tabs = [...html.matchAll(/<button id="(\w+)-tab" aria-controls="(\w+-panel)" aria-pressed="(\w+)">/g)];
-  assert.equal(tabs.length, 6, 'exactly six nav buttons');
+  assert.deepEqual(tabs.map(tab => tab[1]), ['overview','groups','subscriptions','settings']);
   for (const [, tab, panel] of tabs) {
     assert.equal(panel, tab + '-panel', tab + ' tab pairs with its panel id');
     assert.ok(html.includes(`id="${panel}"`), panel + ' panel exists');
   }
-  for (const dot of ['groups-dirty', 'rules-dirty', 'home-dirty', 'apps-dirty', 'subscriptions-dirty']) {
+  for (const dot of ['groups-dirty', 'rules-dirty', 'home-dirty', 'network-dirty', 'apps-dirty', 'subscriptions-dirty']) {
     assert.match(html, new RegExp(`id="${dot}"[^>]*hidden`), dot + ' starts hidden');
   }
-  assert.match(css, /#rules-dirty:not\(\[hidden\]\) \+ #home-dirty \{ display: none; \}/, 'dirty dot precedence rule stays');
+  assert.doesNotMatch(css, /#rules-dirty.*#home-dirty/);
+  for (const id of ['rules','home','network']) {
+    const entry = html.match(new RegExp('<button id="'+id+'-tab".*?</button>'))[0];
+    assert.ok(entry.includes('id="'+id+'-dirty"'));
+    assert.equal(entry.match(/-dirty"/g).length, 1);
+  }
   for (const id of ['sub-viewer', 'editor']) assert.ok(html.includes(`id="${id}"`), id + ' dialog exists');
 });
 
@@ -129,7 +133,13 @@ test('studio-copy.json labels still match their source files', () => {
     panelAnchor + '\n      <div class="proxy-bar"><button id="proxy-refresh" type="button">刷新运行节点</button><p id="proxy-status" role="status"></p></div>\n'
     + read('studio-diag.html').trimEnd());
   for (const [name, labels] of Object.entries(copy)) {
-    const source = rebrand(name === 'index.html' ? rendered : read('test-module-src/webroot', name));
+    let source = name === 'index.html' ? rendered : read('test-module-src/webroot', name);
+    if (name === 'whitelist.js') {
+      source = read('src/webui/layout.js') + read('src/webui/logs-view.js') + read('src/webui/history-view.js') + source;
+    } else if (name === 'studio.js') {
+      source = read('src/webui/rules-editor.js') + source;
+    }
+    source = rebrand(source);
     for (const [original, revised] of Object.entries(labels)) {
       assert.ok(source.includes(original), `${name} lost the label: ${original}`);
       assert.ok(revised && revised !== original, `${name} has a pointless mapping`);
@@ -138,9 +148,9 @@ test('studio-copy.json labels still match their source files', () => {
   assert.ok(!JSON.stringify(copy).includes('应用白名单</h2><p class=\\"notice'), 'notice injection is gone (unified in the source)');
 });
 
-test('the injected overview runs runtime status, live rate, IP policy, AI egress, then sharing', () => {
+test('the injected overview runs runtime status, live rate, AI egress, then sharing', () => {
   // Mirrors build-studio.py: each widget lands at its own anchor, so the
-  // built overview reads 核心服务 → 运行状态 → 实时速率 → 全局 IP 策略 →
+  // built overview reads 核心服务 → 运行状态 → 实时速率 →
   // AI 出口联动 → 热点与 USB 共享.
   const window = new Window({ settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true } });
   window.document.body.innerHTML = injectWidgets(html).split('<body>')[1].split('</body>')[0];
@@ -148,7 +158,10 @@ test('the injected overview runs runtime status, live rate, IP policy, AI egress
   const titles = [...doc.querySelectorAll('#overview-panel .ovs')].map(section =>
     (section.querySelector('h2') || section.querySelector('.master')).textContent.trim());
   assert.deepEqual(titles,
-    ['Sing-box 服务', '运行状态', '实时速率', '全局 IP 策略', 'AI 出口联动', '热点与 USB 共享代理']);
+    ['Sing-box 服务', '运行状态', '实时速率', 'AI 出口联动', '热点与 USB 共享代理']);
+  assert.equal(doc.querySelector('#network-panel h2').textContent,'全局 IP 策略');
+  assert.ok(doc.querySelector('#network-panel #rule-mirror'));
+  assert.ok(!doc.querySelector('#overview-panel #network-strategy, #rules-panel #rule-mirror'));
   // The dev template keeps its own sections, without the widgets.
   assert.ok(!html.includes('id="traffic-enabled"') && !html.includes('id="link-refresh"'));
 });
@@ -161,7 +174,7 @@ test('built help keeps every control the source help block carries', () => {
   for (const id of sourceIds) assert.ok(helpIds.has(id), `studio-help.html is missing control #${id}`);
 });
 
-test('six in-place help roots serve the page anchors in dev and in the injected build', () => {
+test('eight in-place help roots serve the page anchors in dev and in the injected build', () => {
   // Mirrors build-studio.py render(): the widget and diag injections
   // land first, then the whole dev help block is replaced by studio-help.html.
   const injected = injectWidgets(html)
@@ -170,7 +183,7 @@ test('six in-place help roots serve the page anchors in dev and in the injected 
   const start = injected.indexOf('    <details class="help" id="overview-help">');
   const end = injected.indexOf('  </main>', start);
   const built = injected.slice(0, start) + help.trimEnd() + '\n' + injected.slice(end);
-  const pages = ['overview', 'groups', 'rules', 'apps', 'subscriptions', 'logs'];
+  const pages = ['overview', 'groups', 'rules', 'home', 'network', 'apps', 'subscriptions', 'logs'];
   for (const [name, source] of [['dev', html], ['injected build', built]]) {
     const window = new Window({ settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true } });
     window.document.body.innerHTML = source.split('<body>')[1].split('</body>')[0];
@@ -181,16 +194,15 @@ test('six in-place help roots serve the page anchors in dev and in the injected 
       return null;
     };
     const roots = [...doc.querySelectorAll('main > details.help')];
-    assert.equal(roots.length, 6, `${name}: exactly six in-place help roots`);
+    assert.equal(roots.length, 8, `${name}: exactly eight in-place help roots`);
     assert.deepEqual(roots.map(r => r.id), pages.map(p => p + '-help'), `${name}: the root ids follow the page order`);
-    assert.equal(new Set(roots.map(r => r.id)).size, 6, `${name}: every root id is unique`);
+    assert.equal(new Set(roots.map(r => r.id)).size, 8, `${name}: every root id is unique`);
     for (const root of roots) {
       assert.ok(!root.open, `${name}: ${root.id} starts folded`);
       assert.equal(root.hidden, root.id !== 'overview-help', `${name}: only the overview root is visible at load`);
     }
     const pagePanels = new Set(pages.map(p => p + '-panel'));
     const pagePanelOf = node => {
-      // home-panel is a nested sub-panel of rules-panel: walk up to a real page panel.
       for (let el = node; el; el = el.parentElement) if (pagePanels.has(el.id)) return el;
       return null;
     };

@@ -196,7 +196,12 @@ attempt() {
         if grep -q '^WARNING: user providers invalid' "$output"; then event invalid_primary; fi
         if [ "$build_rc" != 0 ]; then
             event "build_failed_$mode"
-            echo "$mode build failed: $output" >> "$err"; continue
+            echo "$mode build failed: $output" >> "$err"
+            if [ "$build_rc" = 78 ]; then
+                echo 'Unsafe DNS configuration; start refused without fallback' >> "$err"
+                return 1
+            fi
+            continue
         fi
         source=$(sed -n 's/^Configuration validated and installed; provider source: //p' "$output" | tail -1)
         case "$mode:$source" in

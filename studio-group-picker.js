@@ -290,11 +290,16 @@
       const more = el('div', null, 'studio-node-more');
       const rank = name => failed.has(name) ? 2 : Number.isFinite(delayOf(name)) ? 0 : 1;  // failed sorts last
       const drawRows = () => {
-        const query = view.query.trim().toLowerCase();
-        let names = members.filter(name => !query || name.toLowerCase().includes(query));
+        // Compile once per draw through the shared filter library: compile
+        // returns the match(name) -> bool function itself (cached by query
+        // text), so an unchanged query reuses the same matcher and no
+        // per-row work is repeated. An empty or whitespace-only query
+        // compiles to a match-all, keeping the unfiltered full list.
+        const matcher = window.StudioNodeFilter.compile(view.query);
+        let names = members.filter(name => matcher(name));
         if (view.sort) names = [...names].sort((a, b) => rank(a) - rank(b) || delayOf(a) - delayOf(b) || a.localeCompare(b));
         const shown = names.slice(0, view.limit);
-        count.textContent = query ? `筛选 ${names.length}/${members.length}` : '';  // the filtered count, only while filtering
+        count.textContent = view.query.trim() ? `筛选 ${names.length}/${members.length}` : '';  // the filtered count, only while filtering
         list.replaceChildren();
         for (const name of shown) list.append(nodeRow(entry, name, isSelector));
         more.replaceChildren();

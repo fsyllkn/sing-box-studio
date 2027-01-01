@@ -74,7 +74,7 @@ body { padding-bottom: var(--dock-space); }
 main { margin-top: 12px; overflow-x: clip; overflow-clip-margin: 6px; }
 main > [id$="-panel"] { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 nav {
-  display: grid; grid-template-columns: repeat(6,minmax(0,1fr));
+  display: grid; grid-template-columns: repeat(4,minmax(0,1fr));
   position: fixed; z-index: 10; bottom: var(--dock-gap); margin-inline: auto;
   left: max(8px,env(safe-area-inset-left)); right: max(8px,env(safe-area-inset-right));
   max-width: 600px; height: var(--dock-height); padding: 0 clamp(6px,2.5vw,18px); contain: layout size;
@@ -104,7 +104,22 @@ nav button::after {
 }
 nav button[aria-pressed=true]::after { opacity: 1; }
 nav i { position: absolute; top: 10px; left: calc(50% + 11px); width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
-nav i + i { top: 18px; }
+#settings-panel .card { padding-block: 12px; }
+#settings-menu button { width: 100%; min-height: 50px; justify-content: flex-start; gap: 12px; }
+#settings-menu button + button { border-top: 1px solid var(--line); border-radius: 0; }
+#settings-menu button::after { content: '›'; margin-inline-start: auto; font-size: 20px; }
+#settings-menu i { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+#autostart-state { margin-inline-start: auto; color: var(--sub); font-size: 13px; }
+#core-actions { min-width: 0; max-width: 100%; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#core-actions .toolbar, #core-actions .core-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+#core-actions p { margin: 8px 0; }
+#core-actions select { width: 100%; max-width: 100%; margin: 5px 0 8px; }
+#core-actions button { min-height: 44px; max-width: 100%; padding: 8px 12px; white-space: normal; overflow-wrap: anywhere; }
+#core-actions .core-buttons > button { flex: 1 1 100px; background: var(--well); }
+#core-actions code { display: block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#overview-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+#overview-shortcuts button { flex: 1 1 100px; background: var(--well); }
+#overview-shortcuts button:active { background: var(--tint); }
 @media (prefers-reduced-motion: no-preference) {
   nav button svg, nav button::after { transition: transform .17s ease-out, opacity .17s ease-out; }
   nav button[aria-pressed=true] svg { transform: translateY(-2px) scale(1.1); }
@@ -263,7 +278,7 @@ main > details.help { margin-top: 12px; }
 #service-enabled[aria-busy=true] { transition: none; cursor: wait; opacity: .48; }
 
 /* Overview sections: the built DOM runs 核心服务 → 运行状态（fallback 提示紧随
-   #runtime）→ 实时速率 → 全局 IP 策略 → AI 出口联动 → 热点与 USB 共享. One light divider
+   #runtime）→ 实时速率 → AI 出口联动 → 热点与 USB 共享. One light divider
    between neighboring sections, uniform row spacing, and toolbars that wrap
    (with full touch targets) down to 320px. */
 .ovs + .ovs { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 12px; }
@@ -303,7 +318,7 @@ details[open] { padding-bottom: 6px; }
 h2 { font-size: 14px; margin: 18px 0 4px; color: var(--accent); }
 .help p { margin: 4px 0 10px; }
 footer { margin-top: 20px; font-size: 11px; letter-spacing: 1px; }
-.card:not(#home-panel) { padding-top: 12px; }
+.card { padding-top: 12px; }
 #overview-panel { padding-bottom: 12px; }
 #apps-save { min-width: 96px; }
 .toolbar h2, dialog h2 { margin: 0; }
@@ -388,9 +403,9 @@ dialog::backdrop { background: #041c1ba3; }
 #rule-app-list small { font-size: 12px; }
 #message, #home-message { position: sticky; top: 0; z-index: 2; margin: 0; padding-block: 7px; background: var(--bg); }
 #home-message { background: var(--paper); }
-#home-panel, #subscriptions-panel .card + .card { margin-top: 12px; }
-#home-panel + #rule-mirror { margin-top: 12px; }
-#rules-dirty:not([hidden]) + #home-dirty { display: none; }
+#subscriptions-panel .card + .card { margin-top: 12px; }
+#network-panel .toolbar { flex-wrap: wrap; row-gap: 4px; }
+#network-panel > #rule-mirror { margin-top: 12px; }
 #subscriptions-panel .field { margin-block: 10px; }
 #subscriptions-panel h2 { margin-top: 0; }
 #subscriptions-panel textarea { width: 100%; resize: vertical; }

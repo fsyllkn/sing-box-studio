@@ -1,9 +1,11 @@
 // Real-build integration check for the groups-page runtime picker, launched
 // by tests/test_studio_group_page.py. The webroot comes from the release
 // archive (the actual build output, not a source re-concat): the built
-// whitelist.js carries the wiring, the built studio.js carries the proxies
-// layer plus the picker, index.html carries the proxy bar. A mocked ksu
-// bridge answers service-control state and a mocked fetch serves the panel
+// whitelist.js carries the wiring, the built studio.js carries the shared
+// group gate plus the proxies layer and the picker, index.html carries the
+// proxy bar. A mocked ksu bridge answers the gate's exact studio service
+// status read (a schema1 envelope) and the legacy service-control state,
+// and a mocked fetch serves the panel
 // API - the page must read on entering groups, keep its compact cards and
 // editor working, switch via PUT + readback only, never PUT for delay tests,
 // and drop stale callbacks after leaving the page.
@@ -76,8 +78,39 @@ const puts = () => requests.filter(r => r[0] === 'PUT');
 const dels = () => requests.filter(r => r[0] === 'DELETE');
 const reads = () => requests.filter(r => r[1] === `http://127.0.0.1:${PANEL}/proxies`);
 const spans = [];      // [method, url, startedAt, finishedAt] - the serial-pass audit
-let stateAnswer = `on running 28 15 10 0 panel=${PANEL}\n`;
-let stateDelay = 0;    // >0 delays the ksu state callback - for the stale-callback case
+// The gate reads the service snapshot through the read-only StudioBridge:
+// stateAnswer is the schema1 single-line envelope its exact
+// "studio service status" command must answer, carrying every snapshot
+// field the CLI reports (the scenarios below retarget only what the gate
+// checks). stateDelay holds that read's callback - for the stale-callback
+// cases - and gateCalls records the exact commands the gate branch answered.
+const STATUS_CMD = '/data/adb/modules/A_sh_singbox_studio/scripts/studio service status';
+const statusEnvelope = overrides => JSON.stringify({schema: 1, ok: true, code: 'service.status',
+  message: '状态获取成功',
+  data: Object.assign({service: 'on', status: 'running', elapsedMs: 280, selectedComplete: false,
+    fallbackEmpty: false, source: 'web', providerCount: 3, panelPort: PANEL, hasSecret: false}, overrides || {})});
+let stateAnswer = statusEnvelope();
+let stateDelay = 0;    // >0 delays the gate's status read callback - for the stale-callback case
+let autostartReads = 0;
+let coreReads = 0;
+const CORE_CMD = '/system/bin/sh /data/adb/modules/A_sh_singbox_studio/scripts/studio-core.sh ';
+const coreCalls = [], coreReceipts = [], coreServiceCalls = [];
+let stagedBeta = false, appliedBeta = false, reconcileService = false;
+// studio-core.sh's raw, single-line protocol (not the CLI schema envelope).
+// Pin identities come from the actual packaged StudioCorePins at call time.
+function coreCatalogReply() {
+  const pins = window.StudioCorePins;
+  const identity = channel => ({channel, version: pins[channel].version, sha256: pins[channel].sha256});
+  return {module: '/data/adb/modules/A_sh_singbox_studio',
+    catalog: {fixed: true, online: false, order: ['stable', 'builtin', 'beta']},
+    current: identity(appliedBeta ? 'beta' : 'builtin'),
+    candidate: stagedBeta ? {...identity('beta'), relation: appliedBeta ? 'same' : 'upgrade'} : null,
+    previous: appliedBeta ? identity('builtin') : null,
+    builtin: {catalog: identity('builtin'), saved: identity('builtin')},
+    available: ['beta', 'stable'].map(channel => ({channel, version: pins[channel].version,
+      tarSize: pins[channel].tarSize, relation: channel === 'stable' ? 'downgrade' : appliedBeta ? 'same' : 'upgrade'}))};
+}
+const gateCalls = [];  // every command the gate branch answered - exact match only
 let mockDelay = 193;   // the fresh single-node delay answer - boundary sweeps retune it
 let batchDelay = 0;    // >0 holds the whole-group delay answer - the mid-run button state
 
@@ -111,6 +144,32 @@ const configsAnswer = {mode: 'rule'};
 let connMemory = 12345678;      // 0/absent hides the memory line
 let failNextDelete = false;     // one-shot: the next single DELETE fails with 503
 let failNextRules = false;      // one-shot: the next rules read fails with 503
+// R16f: the fake directory's providers start at exactly p1 and grow at the
+// end of the run (a duplicate tag pair, a disabled tag, a slash tag, an
+// empty tag and the new available p2). The mutable array is re-serialized
+// on every policy-settings 'catalog' read, so the captured refresh
+// callback below observes the mutation through the page's own path.
+let catalogProviders = [{tag: 'p1', enabled: true}];
+// R16j: the fake policy-settings check/save lanes record the exact target
+// plus the decoded base64 request; the shared policyOps log pins the call
+// order - a save could never pass the audit by arriving ahead of its check.
+const policyChecks = [], policySaves = [], policyOps = [];
+// R16y: the fake web-mode subscription page. subscriptions.sh answers only
+// read/bind on custom, by argument: read serves the two-source web
+// directory whose plain group 普通组 stays visible while the built page's
+// studioSelectors pass keeps 🚀proxy/🤖AI on the groups page, and bind
+// decodes the exact payload, applies it, and - like a backend whose
+// directory just grew - appends the new available p3 to catalogProviders
+// before answering. subBinds and policyCatalogs record every payload and
+// catalog target with one shared monotonic counter, so the audit below can
+// pin the call order without any timer.
+const subItems = [{tag: 'p1', file: 'a.cache', loaded: true}, {tag: 'p2', file: 'b.cache', loaded: true}];
+const subGroups = [{tag: '🚀proxy', sources: 'all'}, {tag: '🤖AI', sources: 'all'}, {tag: '普通组', sources: 'all'}];
+const subReply = () => JSON.stringify({revision, templateType: 'builtin', mode: 'web',
+  complete: {status: 'none', revision: ''}, primary: [], items: subItems, groups: subGroups});
+const subBinds = [];        // every decoded bind payload plus its lane counter
+const policyCatalogs = [];  // every policy-settings catalog read plus its lane counter
+let laneSeq = 0;            // the shared monotonic counter across the recorded lanes
 
 const window = new Window({ url: 'http://127.0.0.1:1/', settings: {
   disableJavaScriptFileLoading: true, disableCSSFileLoading: true,
@@ -121,7 +180,7 @@ document.body.innerHTML = html.split('<body>')[1].split('</body>')[0];
 // The build stamps the version metas into the head; the observational probe
 // reads them at startup, so plant them exactly as the release carries them.
 const head = html.split('<body>')[0];
-for (const name of ['studio-version', 'studio-version-code']) {
+for (const name of ['studio-version', 'studio-version-code', 'studio-build-id']) {
   const stamped = head.match(new RegExp(`<meta name="${name}" content="([^"]*)">`));
   if (stamped) document.head.insertAdjacentHTML('beforeend', `<meta name="${name}" content="${stamped[1]}">`);
 }
@@ -135,15 +194,75 @@ const pm = {
 window.ksu = {
   exec(command, options, callback) {
     let errno = 0, output = '', error = '';
-    if (command.includes('service-control.sh')) {
+    if (command === '/data/adb/modules/A_sh_singbox_studio/scripts/studio core status') {
+      coreReads++;
+      output = JSON.stringify({schema:1,ok:true,code:'core.status',message:'OK',data:{builtin:{version:'1.2.3',sha256:'a'.repeat(64)},current:{state:'builtin',version:'1.2.3',sha256:'a'.repeat(64)}}});
+    } else if (command === CORE_CMD + 'status') {
+      coreCalls.push(command);
+      const receipt = coreCatalogReply();
+      coreReceipts.push(receipt);
+      output = JSON.stringify(receipt) + '\n';
+    } else if (command === CORE_CMD + 'download beta') {
+      coreCalls.push(command);
+      stagedBeta = true;
+      output = 'Staged beta core candidate: ' + window.StudioCorePins.beta.version + '\n';
+    } else if (command === CORE_CMD + 'check') {
+      coreCalls.push(command);
+      if (!stagedBeta) { errno = 1; error = 'No staged core candidate.'; }
+      else output = JSON.stringify({check: 'ok', mode: 'built', channel: 'beta', version: window.StudioCorePins.beta.version}) + '\n';
+    } else if (command === CORE_CMD + 'apply ' + window.StudioCorePins.beta.sha256) {
+      coreCalls.push(command);
+      if (!stagedBeta) { errno = 1; error = 'No staged core candidate.'; }
+      else {
+        appliedBeta = true;
+        stagedBeta = false; // txn_commit consumes .studio-candidate.
+        reconcileService = true;
+        output = JSON.stringify({apply: 'ok', sha256: window.StudioCorePins.beta.sha256, was: 'on'}) + '\n';
+      }
+    } else if (command === '/data/adb/modules/A_sh_singbox_studio/scripts/studio autostart status') {
+      autostartReads++;
+      output = JSON.stringify({schema:1, ok:true, code:'autostart.status', message:'开机自启动状态获取成功', data:{enabled:true}});
+    } else if (command === STATUS_CMD) {
+      // The new gate: only this exact read-only-bridge command lands here.
+      if (reconcileService) {
+        coreServiceCalls.push({command, after: coreCalls.length});
+        reconcileService = false;
+        output = statusEnvelope({service: 'on', status: 'running'});
+        queueMicrotask(() => window[callback](0, output, ''));
+        return;
+      }
+      gateCalls.push(command);
+      if (stateDelay) { setTimeout(() => window[callback](0, stateAnswer, ''), stateDelay); return; }
+      output = stateAnswer;
+    } else if (command.includes('service-control.sh')) {
       const op = command.split("'").at(-2);
       if (op === 'state') {
-        if (stateDelay) { setTimeout(() => window[callback](0, stateAnswer, ''), stateDelay); return; }
-        output = stateAnswer;
+        // The overview runtime status keeps the legacy text reply.
+        output = `on running 28 15 10 0 panel=${PANEL}\n`;
       } else { errno = 1; error = 'service op not mocked'; }
     } else if (command.includes('shared-settings.sh')) output = JSON.stringify({revision, enabled: false});
     else if (command.includes('home-settings.sh')) output = JSON.stringify({revision, settings: {version: 2, enabled: false, routes: []}, outbounds: ['direct']});
-    else if (command.includes('subscriptions.sh')) output = JSON.stringify({revision, templateType: 'builtin', mode: 'web', primary: [], items: []});
+    else if (command.includes('subscriptions.sh')) {
+      // R16y: only read/bind on custom answer by argument - the page's own
+      // lanes; anything else is an unexpected command and fails loudly.
+      const argv = command.split("'");
+      if (argv[3] === 'read' && argv[5] === 'custom') output = subReply();
+      else if (argv[3] === 'bind' && argv[5] === 'custom') {
+        // Record the exact decoded payload, apply it to the group, and grow
+        // the directory with the new available p3 before answering: the
+        // page's own changed() then re-reads the catalog right behind the
+        // bind and hands the fresh directory to the groups editor.
+        const request = JSON.parse(Buffer.from(argv[7], 'base64').toString('utf8'));
+        subBinds.push(Object.assign({}, request, {at: ++laneSeq}));
+        const group = subGroups.find(g => g.tag === request.tag);
+        if (!group || !Array.isArray(request.sources)) { errno = 1; error = 'bind target not mocked'; }
+        else {
+          group.sources = request.sources;
+          if (!catalogProviders.some(p => p.tag === 'p3')) catalogProviders.push({tag: 'p3', enabled: true});
+          output = subReply();
+        }
+      } else { errno = 1; error = 'subscriptions op not mocked'; }
+    }
     else if (command.includes('studio-link.sh')) output = JSON.stringify({revision: 'c'.repeat(64), main: '🚀主代理', ai: '🤖AI', canSync: true, canRestore: false, linked: false});
     else if (command.includes('studio-traffic.sh')) { errno = 1; error = 'no secret is set: the bridge must stay unused'; }
     else if (command.includes('app-routes.sh')) output = JSON.stringify({template: {rules: []}, state: 'unavailable'});
@@ -153,6 +272,7 @@ window.ksu = {
       versionProbes.push(command);
       const meta = name => document.querySelector(`meta[name="${name}"]`)?.content || '';
       output = `version=${meta('studio-version')}\nversionCode=${meta('studio-version-code')}\n`;
+      if (command.includes(';/^studioBuildId=/p')) output += `studioBuildId=${meta('studio-build-id')}\n`;
     }
     else if (command.includes('hot-install.status')) {
       // The one-shot last-install record: a plain read-only cat.
@@ -160,12 +280,25 @@ window.ksu = {
       output = 'ready: no reboot required; core not started\n';
     }
     else if (command.includes('policy-settings.sh')) {
-      output = command.includes("'catalog'")
-        ? JSON.stringify({providers: [{tag: 'p1', enabled: true}],
+      const argv = command.split("'");
+      if (argv[3] === 'check' || argv[3] === 'save') {
+        // R16j: the exact write lanes: record the target plus the decoded
+        // request; check passes clean, save echoes the candidate policy
+        // back with packages:[] and the next revision.
+        const request = JSON.parse(Buffer.from(argv[7], 'base64').toString('utf8'));
+        (argv[3] === 'check' ? policyChecks : policySaves).push({target: argv[5], request});
+        policyOps.push(argv[3]);
+        output = argv[3] === 'check' ? JSON.stringify({warning: false})
+          : JSON.stringify({revision: 'b'.repeat(64), packages: [], policy: request.policy});
+      } else if (command.includes("'catalog'")) {
+        // R16y: every catalog read records its target with the shared
+        // counter, so the audit can pin it right behind the bind.
+        policyCatalogs.push({target: argv[5], at: ++laneSeq});
+        output = JSON.stringify({providers: catalogProviders,
           groups: [{tag: '🤖AI', type: 'selector', sources: 'all'}, {tag: 'direct', type: 'direct', sources: []}],
           builtins: [{tag: '🤖AI', mode: 'keyword', sources: 'all', include: [], exclude: ['HK'], ignore_case: true, interrupt_exist_connections: true}],
-          ruleSets: []})
-        : JSON.stringify({revision, packages: [], policy: {version: 1, enabled: true, apps: [], rules: [], groups: [
+          ruleSets: []});
+      } else output = JSON.stringify({revision, packages: [], policy: {version: 1, enabled: true, apps: [], rules: [], groups: [
           {id: 'g1', type: 'selector', name: '🚀主组', enabled: true, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['东京'], exclude: []}},
           {id: 'g2', type: 'selector', name: '备份组', enabled: false, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['备用'], exclude: []}},
           {id: 'g3', type: 'selector', name: '无匹配组', enabled: true, sources: ['p1'], interrupt_exist_connections: true, filter: {mode: 'keyword', match: 'any', ignore_case: true, include: ['不存在的关键词'], exclude: []}},
@@ -238,6 +371,27 @@ window.ResizeObserver = class {
   disconnect() { this.targets.clear(); }
 };
 
+// R16f: transparently intercept window.createSubscriptions before
+// whitelist.js loads. subscriptions.js assigns the real factory at eval
+// time - the accessor stores it - and whitelist.js later reads the
+// property to call it: the getter hands back a wrapper that records the
+// 4th argument, whitelist.js's real directory refresh callback (a
+// policy-settings 'catalog' read plus studio.directoryChanged), and
+// forwards the call untouched with the same receiver and arguments, so
+// the page itself runs exactly as shipped.
+const realCreateSubscriptions = {factory: null};
+let capturedCatalogRefresh = null;
+Object.defineProperty(window, 'createSubscriptions', {
+  configurable: true,
+  set(factory) { realCreateSubscriptions.factory = factory; },
+  get() {
+    return function (...args) {
+      if (typeof args[3] === 'function') capturedCatalogRefresh = args[3];
+      return realCreateSubscriptions.factory.apply(this, args);
+    };
+  },
+});
+
 (async () => {
   // The build stamps every local head reference with a ?v= cache key, so
   // each src is parsed as a URL against the page origin and the file is
@@ -252,6 +406,15 @@ window.ResizeObserver = class {
     if (url.origin !== base.origin) throw new Error(`cross-origin script reference: ${src}`);
     window.eval(fs.readFileSync(path.join(webroot, url.pathname.replace(/^\//, '')), 'utf8'));
   }
+  // --- the new gate: the build must ship it, the wiring must drive it ---
+  const builtStudio = fs.readFileSync(path.join(webroot, 'studio.js'), 'utf8');
+  check('the built studio.js rides the shared gate ahead of the proxies layer',
+    builtStudio.includes('global.StudioGroupGate = Object.freeze({ create: create })')
+      && builtStudio.indexOf('StudioGroupGate') < builtStudio.indexOf('window.createStudioProxies = function'));
+  const wiredWhitelist = fs.readFileSync(path.join(webroot, 'whitelist.js'), 'utf8');
+  check('the wiring hands the gate the read-only bridge instead of the state text',
+    wiredWhitelist.includes('window.StudioGroupGate.create(window.StudioBridge')
+      && wiredWhitelist.includes('groupTick'));
   const el = id => document.getElementById(id);
   const cardOf = tag => [...document.querySelectorAll('article')].find(c => c.dataset.tag === tag) || null;
   const summary = tag => cardOf(tag)?.querySelector('.studio-group-summary')?.textContent;
@@ -262,10 +425,10 @@ window.ResizeObserver = class {
   check('build injected the proxy bar into the groups panel', !!el('proxy-refresh') && !!el('proxy-status'));
   await waitFor(() => el('groups-count').textContent.includes('6 个自定义分组'), 'page booted and the policy loaded');
 
-  // --- package DOM order: the nav swaps groups ahead of apps; builtins sit above the custom list ---
+  // --- package DOM order: settings owns the secondary entries; builtins sit above the custom list ---
   const navOrder = [...document.querySelectorAll('nav button')].map(b => b.id).join(',');
-  check('the nav order is overview, groups, rules, apps, subscriptions, logs',
-    navOrder === 'overview-tab,groups-tab,rules-tab,apps-tab,subscriptions-tab,logs-tab', navOrder);
+  check('the nav order is overview, groups, subscriptions, settings',
+    navOrder === 'overview-tab,groups-tab,subscriptions-tab,settings-tab', navOrder);
   const panel = el('groups-panel');
   const before = (a, b) => !!(a.compareDocumentPosition(b) & 4) && !(b.compareDocumentPosition(a) & 4);
   const seq = ['proxy-refresh', 'builtins', 'add-group', 'groups', 'preview', 'groups-save'].map(el);
@@ -276,12 +439,12 @@ window.ResizeObserver = class {
   check('the read-only built-in title heads the builtins block',
     !!builtinTitle && before(builtinTitle, el('builtins')) && before(builtinTitle, el('add-group')));
 
-  // --- built overview layout: runtime status, live rate, IP policy, AI egress, then sharing ---
+  // --- built overview layout: runtime status, live rate, AI egress, then sharing ---
   // (the first and last titles carry the Studio copy pass: 核心服务 / 网络共享代理)
   const ovsTitles = [...document.querySelectorAll('#overview-panel .ovs')].map(s =>
     (s.querySelector('h2') || s.querySelector('.master')).textContent.trim());
-  check('the built overview runs runtime status, live rate, IP policy, AI egress, then sharing',
-    ovsTitles.join(',') === '核心服务,运行状态,实时速率,全局 IP 策略,AI 出口联动,热点与 USB 网络共享代理',
+  check('the built overview runs runtime status, live rate, AI egress, then sharing',
+    ovsTitles.join(',') === '核心服务,运行状态,实时速率,AI 出口联动,热点与 USB 网络共享代理',
     ovsTitles.join(','));
   await waitFor(() => el('runtime').children.length === 2 && el('runtime').children[1].className === 'rt-build',
     'the runtime status renders the status/duration row plus the timing line');
@@ -299,11 +462,128 @@ window.ResizeObserver = class {
     /\.rt-row\s*\{[^}]*display:\s*flex/.test(builtCss) && /\.rt-cost\s*\{[^}]*margin-inline-start:\s*auto/.test(builtCss)
       && /\.rt-row\s*\{[^}]*flex-wrap:\s*wrap/.test(builtCss) && /\.rt-cost\s*\{[^}]*overflow-wrap:\s*anywhere/.test(builtCss));
 
+  const corePage = el(el('core-tab').getAttribute('aria-controls'));
+  check('the built page mounts one boot toggle under core management and defers its read',
+    autostartReads === 0 && document.querySelectorAll('#autostart-toggle').length === 1
+      && !el('settings-panel').contains(el('autostart-toggle')) && el('core-panel').tagName === 'A'
+      && corePage.hidden && corePage.contains(el('autostart-toggle')));
+  check('overview shortcuts route to the existing app and log panels',
+    [...el('overview-shortcuts').children].map(b => b.getAttribute('aria-controls')).join(',') === 'apps-panel,logs-panel');
+  el('settings-tab').click();
+  check('settings lists the eight available pages in layout order',
+    [...el('settings-menu').children].map(b => b.id).join(',') === 'apps-tab,rules-tab,home-tab,network-tab,core-tab,logs-tab,history-tab,about-tab');
+  check('settings alone skips the boot toggle read', coreReads === 0 && autostartReads === 0 && corePage.hidden);
+  const aboutReads = versionProbes.length, aboutHotCats = hotCats.length;
+  el('about-tab').click();
+  check('the built About page has one entry and panel and uses the shared version projection',
+    document.querySelectorAll('#about-tab').length === 1 && document.querySelectorAll('#about-panel').length === 1
+      && document.querySelectorAll('#about-version').length === 1 && !el('about-panel').hidden
+      && el('about-version').textContent === el('diag-version').textContent
+      && el('about-version').textContent.includes('· 一致') && el('about-title').textContent === 'Sing Box Studio'
+      && el('about-panel').querySelector('a').getAttribute('href') === 'https://github.com/fsyllkn/sing-box-studio');
+  check('About hides the profile toolbar and generic notice and retains settings selection',
+    el('profile-toolbar').hidden && el('message').hidden && document.activeElement === el('settings-back')
+      && el('settings-tab').getAttribute('aria-pressed') === 'true');
+  el('settings-back').click();
+  check('back from About restores the entry focus and toolbar without version or install reads',
+    el('about-panel').hidden && !el('settings-panel').hidden && document.activeElement === el('about-tab')
+      && !el('profile-toolbar').hidden && !el('message').hidden
+      && versionProbes.length === aboutReads && hotCats.length === aboutHotCats && autostartReads === 0);
+  el('home-tab').click();
+  check('Home opens separately with its own help and dirty indicator',
+    !el('home-panel').hidden && el('rules-panel').hidden && !el('home-help').hidden && el('rules-help').hidden
+      && el('home-tab').contains(el('home-dirty')) && !el('rules-panel').contains(el('rule-mirror')));
+  el('settings-back').click();
+  check('back from Home restores the entry without reading autostart',
+    el('home-panel').hidden && document.activeElement === el('home-tab') && autostartReads === 0);
+  el('network-tab').click();
+  check('network settings owns IP strategy, download acceleration and both help topics',
+    !el('network-panel').hidden && el('network-panel').contains(el('network-strategy'))
+      && el('network-panel').contains(el('rule-mirror')) && !el('network-help').hidden
+      && el('network-help').contains(el('help-network-ip')) && el('network-help').contains(el('help-network-mirror'))
+      && el('settings-tab').getAttribute('aria-pressed') === 'true');
+  el('settings-back').click();
+  check('back from network restores its entry without reading autostart',
+    el('network-panel').hidden && document.activeElement === el('network-tab') && autostartReads === 0);
+  check('core identity stays lazy through startup and other settings', coreReads === 0 && document.querySelectorAll('#core-identity').length === 1);
+  check('startup and other settings issue no core catalog or write commands', coreCalls.length === 0 && coreServiceCalls.length === 0);
+  el('core-tab').click();
+  await waitFor(() => el('autostart-toggle').checked, 'core management reads the boot toggle via the bridge');
+  await waitFor(() => el('core-identity-current').textContent === '已识别内置版本：1.2.3', 'core identity reads via bridge on entry');
+  check('core identity shows the builtin manifest', coreReads === 1 && el('core-identity-builtin').textContent === '1.2.3');
+  check('core management leaves the dashboard link intact and settings selected',
+    !corePage.hidden && el('settings-panel').hidden && !el('core-panel').hidden
+       && el('settings-tab').getAttribute('aria-pressed') === 'true' && autostartReads === 1);
+  await waitFor(() => !el('core-stage').disabled, 'core entry reads the offline catalog once');
+  check('core actions are visible with builtin current and no candidate',
+    !el('core-actions').hidden && corePage.contains(el('core-actions')) && coreCalls.join('|') === CORE_CMD + 'status'
+      && el('core-current').textContent === '内置版 ' + window.StudioCorePins.builtin.version
+      && el('core-candidate').textContent === '缺失' && el('core-check').disabled && el('core-apply').disabled);
+  el('core-source').value = 'beta';
+  el('core-source').dispatchEvent(new window.Event('change'));
+  el('core-stage').click();
+  await waitFor(() => el('core-feedback').textContent === '核心候选准备成功。', 'beta preparation is reconciled with the catalog');
+  const betaHash = window.StudioCorePins.beta.sha256;
+  check('prepared beta shows the full trusted hash and upgrade, but cannot apply before checking',
+    el('core-candidate-hash').textContent === betaHash && /^[a-f0-9]{64}$/.test(betaHash)
+      && el('core-candidate').textContent === '测试版 ' + window.StudioCorePins.beta.version + '（升级）'
+      && !el('core-check').disabled && el('core-apply').disabled);
+  el('core-apply').click();
+  check('disabled apply sends no command', coreCalls.length === 3);
+  const realConfirm = window.confirm, confirmations = [];
+  try {
+    window.confirm = text => { confirmations.push(text); return confirmations.length > 1; };
+    el('core-check').click();
+    await waitFor(() => !el('core-apply').disabled, 'candidate check enables apply');
+    check('check reports success', el('core-feedback').textContent === '核心候选检查通过。');
+    el('core-apply').click();
+    await waitFor(() => el('core-feedback').textContent === '已取消核心切换，请重新检查。', 'first confirmation explicitly cancels');
+    check('cancel consumes the check without any apply or service reconciliation',
+      confirmations.length === 1 && el('core-apply').disabled && coreServiceCalls.length === 0
+        && !coreCalls.some(c => c.startsWith(CORE_CMD + 'apply ')) && coreCalls.length === 6);
+    el('core-apply').click();
+    check('cancelled apply remains disabled until another check', coreCalls.length === 6 && confirmations.length === 1);
+    el('core-check').click();
+    await waitFor(() => !el('core-apply').disabled, 'explicit recheck enables the second confirmation');
+    el('core-apply').click();
+    await waitFor(() => el('core-feedback').textContent === '核心切换成功。', 'confirmed apply reconciles directory and running service');
+  } finally { window.confirm = realConfirm; }
+  check('both confirmations include full target hash, versions and interruption warning',
+    confirmations.length === 2 && confirmations.every(text => text.includes('目标 SHA256：' + betaHash)
+      && text.includes(window.StudioCorePins.builtin.version) && text.includes(window.StudioCorePins.beta.version)
+      && text.includes('运行服务会短暂停止')) && window.confirm === realConfirm);
+  const expectedCoreOps = ['status', 'download beta', 'status', 'check', 'status', 'status',
+    'check', 'status', 'status', 'apply ' + betaHash, 'status'];
+  check('core commands have the exact order and counts, including cancellation preflight and both reconciliations',
+    JSON.stringify(coreCalls) === JSON.stringify(expectedCoreOps.map(op => CORE_CMD + op)), coreCalls.join(' | '));
+  const finalCore = coreReceipts.at(-1);
+  check('successful transaction consumes candidate and retains builtin as previous',
+    coreReceipts.length === 7 && coreReceipts[0].candidate === null
+      && finalCore.current.channel === 'beta' && finalCore.current.sha256 === betaHash
+      && finalCore.previous.channel === 'builtin' && finalCore.previous.sha256 === window.StudioCorePins.builtin.sha256
+      && finalCore.candidate === null && finalCore.available.map(v => v.relation).join(',') === 'same,downgrade'
+      && el('core-current').textContent === '测试版 ' + window.StudioCorePins.beta.version
+      && el('core-candidate-hash').textContent === '缺失' && el('core-apply').disabled);
+  check('apply independently rechecks service only after the final directory and leaves group gate counts untouched',
+    coreServiceCalls.length === 1 && coreServiceCalls[0].command === STATUS_CMD
+      && coreServiceCalls[0].after === expectedCoreOps.length && gateCalls.length === 0);
+  check('apply invalidates the old identity without rereading it or autostart',
+    coreReads === 1 && el('core-identity-current').textContent === '未确认，请刷新。'
+      && el('core-identity-builtin').textContent === '尚未读取' && autostartReads === 1 && el('autostart-toggle').checked);
+  el('settings-back').click();
+  check('back hides core management and restores focus', corePage.hidden && document.activeElement === el('core-tab'));
+  el('apps-tab').click();
+  check('a child keeps settings selected', !el('apps-panel').hidden && el('settings-tab').getAttribute('aria-pressed') === 'true');
+  el('settings-back').click();
+  check('back returns to settings without a second read', !el('settings-panel').hidden && autostartReads === 1);
+
   // --- entering groups auto-reads once; the edit collapse still works ---
   el('groups-tab').click();
   await waitFor(() => summary('🚀主组') === '3 个节点 · 当前 old* 400ms', 'page entry auto-reads the panel once');
   check('only one proxies read so far (no timer)', reads().length === 1, reads().length + ' reads');
   check('the root bridge stayed unused without a secret', !requests.some(r => r[1].includes('studio-proxies.sh')));
+  check('the entry read went through the exact new gate command',
+    gateCalls.length === 1 && gateCalls[0] === STATUS_CMD, gateCalls.join(' | '));
 
   // --- title chrome: explicit arrow, runtime type chip, independent preview ---
   const titleOf = tag => cardOf(tag)?.querySelector('.studio-group-title');
@@ -589,21 +869,132 @@ window.ResizeObserver = class {
   cardOf('🚀主组').querySelector('.studio-node-sort').click();
   await waitFor(() => rows().join(',') === 'old*,🈯斜杠/名称 🎉,AI "x" / 新', 'sorting by delay ranks tested, then failed nodes');
 
+  // --- R17j: the search box rides the shared StudioNodeFilter compiler ---
+  // (plain keyword, pipe-separated alternatives, emoji, anchored regex and
+  // the literal fallback for invalid regex patterns - on the real built page)
+  const setQuery = text => { search.value = text; search.dispatchEvent(new window.Event('input')); };
+  check('the built page exposes the shared node filter library',
+    typeof window.StudioNodeFilter?.compile === 'function', typeof window.StudioNodeFilter);
+  setQuery('斜杠');
+  check('a plain keyword still narrows the list with the filtered count',
+    rows().length === 1 && rows()[0] === '🈯斜杠/名称 🎉' && toolsCount.textContent === '筛选 1/3',
+    rows().join(',') + ' / ' + toolsCount.textContent);
+  setQuery('OLD');
+  check('a plain keyword matches case-insensitively',
+    rows().length === 1 && rows()[0] === 'old*' && toolsCount.textContent === '筛选 1/3',
+    rows().join(',') + ' / ' + toolsCount.textContent);
+  setQuery('old|新');
+  check('pipe-separated alternatives match whichever side hits',
+    rows().length === 2 && rows().includes('old*') && rows().includes('AI "x" / 新')
+      && toolsCount.textContent === '筛选 2/3',
+    rows().join(',') + ' / ' + toolsCount.textContent);
+  setQuery('zzz|斜杠');
+  check('pipe alternatives need only one side to hit',
+    rows().length === 1 && rows()[0] === '🈯斜杠/名称 🎉' && toolsCount.textContent === '筛选 1/3',
+    rows().join(',') + ' / ' + toolsCount.textContent);
+  setQuery('🎉');
+  check('an emoji keyword matches the node carrying it',
+    rows().length === 1 && rows()[0] === '🈯斜杠/名称 🎉' && toolsCount.textContent === '筛选 1/3',
+    rows().join(',') + ' / ' + toolsCount.textContent);
+  setQuery('^old');
+  check('a start-anchored regex matches the name it opens',
+    rows().length === 1 && rows()[0] === 'old*' && toolsCount.textContent === '筛选 1/3',
+    rows().join(',') + ' / ' + toolsCount.textContent);
+  setQuery('新$');
+  check('an end-anchored regex matches the name it closes',
+    rows().length === 1 && rows()[0] === 'AI "x" / 新' && toolsCount.textContent === '筛选 1/3',
+    rows().join(',') + ' / ' + toolsCount.textContent);
+  setQuery('^名称');
+  check('an anchored regex never matches a mid-name substring',
+    rows().length === 0 && toolsCount.textContent === '筛选 0/3'
+      && holder('🚀主组').textContent.includes('没有匹配的节点'),
+    rows().join(',') + ' / ' + toolsCount.textContent);
+  let invalidThrew = false;
+  try { setQuery('['); } catch (error) { invalidThrew = true; }
+  check('an invalid regex query never throws and reports zero hits',
+    !invalidThrew && rows().length === 0 && toolsCount.textContent === '筛选 0/3'
+      && holder('🚀主组').textContent.includes('没有匹配的节点'),
+    (invalidThrew ? 'threw' : rows().join(',')) + ' / ' + toolsCount.textContent);
+  setQuery('*');
+  check('an invalid regex metachar still matches literally where it occurs',
+    rows().length === 1 && rows()[0] === 'old*' && toolsCount.textContent === '筛选 1/3',
+    rows().join(',') + ' / ' + toolsCount.textContent);
+  setQuery('');
+  check('clearing the query restores the full list and clears the count',
+    rows().length === 3 && toolsCount.textContent === '',
+    rows().join(',') + ' / ' + JSON.stringify(toolsCount.textContent));
+
   // --- wrong running target and complete mode are friendly errors, no calls ---
-  stateAnswer = `on fallback 28 15 10 0 panel=${PANEL}\n`;
+  const gateBeforeRefusals = gateCalls.length;
+  stateAnswer = statusEnvelope({status: 'fallback'});
   el('proxy-refresh').click();
   await waitFor(() => el('proxy-status').textContent.includes('默认模板'), 'a template mismatch explains itself');
-  stateAnswer = `on running 28 15 10 0 panel=${PANEL} selected=complete\n`;
+  stateAnswer = statusEnvelope({selectedComplete: true});
   el('proxy-refresh').click();
   await waitFor(() => el('proxy-status').textContent.includes('完整配置'), 'complete mode refuses the picker');
   // A full config still running while the next selection is already a template.
-  stateAnswer = `on running 28 15 10 0 panel=${PANEL} source=complete\n`;
+  stateAnswer = statusEnvelope({source: 'complete'});
   el('proxy-refresh').click();
   await waitFor(() => el('proxy-status').textContent.includes('完整配置'), 'a running complete config also refuses the picker');
   check('the refused refreshes issued no panel calls', reads().length === 2, reads().length + ' reads');
+  check('every refused refresh still read the gate before rejecting',
+    gateCalls.length === gateBeforeRefusals + 3 && gateCalls.every(c => c === STATUS_CMD),
+    (gateCalls.length - gateBeforeRefusals) + ' gate reads for the refusals');
+
+  // --- R16c: a gate read failure (broken JSON, a bad data schema, a bad
+  // envelope schema) recovers safely: the fixed notice never leaks the raw
+  // answer or the secret it carried, no panel request is issued, and the
+  // group edit config, its editor and the dirty flag survive the failure.
+  // Each case waits on its own fixed text (never equal to the previous
+  // status), so a missed repaint cannot pass on a stale message. ---
+  const SENTINEL = 'R16C-SECRET-3f9a-panel-token';
+  const requestsBeforeReadFail = requests.length;
+  const gateBeforeReadFail = gateCalls.length;
+  stateAnswer = '{"schema":1,"ok":true,"code":"service.status","data":{"service":"on","hasSecret":true,"secret":"'
+    + SENTINEL + '"';
+  el('proxy-refresh').click();                    // truncated JSON carrying a secret
+  await waitFor(() => el('proxy-status').textContent === '服务状态读取失败，请稍后重试。',
+    'a broken status JSON answers with the fixed notice');
+  check('the broken-JSON notice leaks neither the sentinel nor any raw text',
+    !el('proxy-status').textContent.includes(SENTINEL) && !el('proxy-status').textContent.includes('{')
+      && !el('proxy-status').textContent.includes('schema'),
+    el('proxy-status').textContent);
+  stateAnswer = statusEnvelope({hasSecret: 'yes', note: SENTINEL});
+  el('proxy-refresh').click();                    // a data field violates the gate schema
+  await waitFor(() => el('proxy-status').textContent === '服务状态数据无效。',
+    'a bad data schema reports the fixed invalid notice');
+  check('the data-schema notice stays fixed and leak-free',
+    !el('proxy-status').textContent.includes(SENTINEL) && !el('proxy-status').textContent.includes('{'),
+    el('proxy-status').textContent);
+  stateAnswer = JSON.stringify({schema: 2, ok: true, code: 'service.status', message: SENTINEL,
+    data: {service: 'on', status: 'running', selectedComplete: false, source: 'web', panelPort: PANEL, hasSecret: false}});
+  el('proxy-refresh').click();                    // the envelope itself violates the bridge schema
+  await waitFor(() => el('proxy-status').textContent === '服务状态读取失败，请稍后重试。',
+    'a wrong envelope schema answers with the fixed notice');
+  check('the envelope-schema notice leaks neither the sentinel in the message nor any raw text',
+    !el('proxy-status').textContent.includes(SENTINEL) && !el('proxy-status').textContent.includes('{')
+      && !el('proxy-status').textContent.includes('schema'),
+    el('proxy-status').textContent);
+  check('the failed gate reads issued no panel requests at all',
+    requests.length === requestsBeforeReadFail && reads().length === 2,
+    (requests.length - requestsBeforeReadFail) + ' requests, ' + reads().length + ' reads');
+  check('every failed refresh still went through the gate command first',
+    gateCalls.length === gateBeforeReadFail + 3 && gateCalls.every(c => c === STATUS_CMD),
+    (gateCalls.length - gateBeforeReadFail) + ' gate reads for the failures');
+  check('the runtime failure never cleared the group edit config from the card',
+    cardOf('🚀主组').querySelector('.studio-group-body').textContent.includes('东京')
+      && [...cardOf('🚀主组').querySelectorAll('.studio-group-body .actions button')].map(b => b.textContent).join(',')
+        === '编辑配置,复制,删除',
+    cardOf('🚀主组').querySelector('.studio-group-body').textContent.slice(0, 40));
+  [...cardOf('🚀主组').querySelectorAll('.studio-group-body .actions button')].find(b => b.textContent === '编辑配置').click();
+  check('the editor still opens with the untouched draft after the failures',
+    el('editor').open && el('entry-name').value === '🚀主组' && el('include').value === '东京',
+    el('entry-name')?.value + ' / ' + el('include')?.value);
+  el('cancel').click();
+  check('the failed reads never dirtied the groups draft', !el('editor').open && el('groups-dirty').hidden);
 
   // --- leaving the page invalidates in-flight operations ---
-  stateAnswer = `on running 28 15 10 0 panel=${PANEL}\n`;
+  stateAnswer = statusEnvelope();
   el('proxy-refresh').click();   // a good refresh restores the node list first
   await waitFor(() => reads().length === 3 && el('proxy-status').textContent.includes('已更新'),
     'the first good refresh reads the panel again');
@@ -999,6 +1390,283 @@ window.ResizeObserver = class {
   check('the resize observer holds only live previews', roInstances.length === 1
     && [...roInstances[0].targets].every(t => t.isConnected) && roInstances[0].targets.size >= 3,
     roInstances[0].targets.size + ' observed');
+
+  // --- R16f: a real directory refresh never clobbers the dirty draft ---
+  // The wrapper around window.createSubscriptions recorded whitelist.js's
+  // own refreshCatalog (the 4th argument): calling it re-reads the policy
+  // catalog through the real exec path and hands it to
+  // studio.directoryChanged - exactly what a subscriptions edit does.
+  // The refreshed directory keeps p1 and adds a duplicate tag pair, a
+  // disabled tag, a slash tag, an empty tag and the new available p2:
+  // StudioGroupSources must disable every unusable entry without ever
+  // checking it, while both editors keep their drafts - the custom group
+  // keeps its two keyword lines and exactly p1, the builtin keeps
+  // 全部来源 with p1 and p2 checked.
+  check('the wrapper captured the real directory refresh callback',
+    typeof capturedCatalogRefresh === 'function', typeof capturedCatalogRefresh);
+  catalogProviders.push(
+    {tag: 'p重复', enabled: true},   // a duplicate tag: both entries must disable and stay unchecked
+    {tag: 'p重复', enabled: true},
+    {tag: 'p禁用', enabled: false},  // explicitly disabled
+    {tag: 'p/斜杠', enabled: true},  // a slash inside the tag
+    {tag: '', enabled: true},        // the empty string
+    {tag: 'p2', enabled: true},      // the new available provider
+  );
+  await capturedCatalogRefresh();
+  check('the catalog refresh kept the groups draft dirty', !el('groups-dirty').hidden);
+  const chipRows = () => [...document.querySelectorAll('#fields .chips label')]
+    .map(l => ({text: l.querySelector('span').textContent, box: l.querySelector('input')}));
+  const openEditor = tag => {
+    const card = cardOf(tag);
+    if (card.querySelector('.studio-group-body').hidden)
+      card.querySelector('.studio-group-toggle').click();
+    [...card.querySelectorAll('.studio-group-body .actions button')]
+      .find(b => b.textContent === '编辑配置').click();
+  };
+  openEditor('🚀主组');
+  check('the custom editor kept the two-line keyword draft through the refresh',
+    el('editor').open && el('entry-name').value === '🚀主组' && el('include').value === '东京\n备用',
+    el('entry-name')?.value + ' / ' + JSON.stringify(el('include')?.value));
+  const customChips = chipRows();
+  check('the refreshed directory lists all seven provider entries in order',
+    customChips.length === 7 && customChips.map(c => c.text).join(',')
+      === 'p1,p重复 · 不可用,p重复 · 不可用,p禁用 · 不可用,p/斜杠 · 不可用, · 不可用,p2',
+    customChips.map(c => c.text).join(','));
+  check('the custom draft still checks exactly p1',
+    customChips.filter(c => c.box.checked).length === 1
+      && customChips.find(c => c.text === 'p1').box.checked === true
+      && customChips.find(c => c.text === 'p2').box.disabled === false
+      && customChips.find(c => c.text === 'p2').box.checked === false,
+    customChips.map(c => (c.box.checked ? '[x]' : '[ ]') + c.text).join(' '));
+  check('every unusable provider stays disabled and unchecked in the custom editor',
+    customChips.filter(c => c.text.endsWith(' · 不可用')).length === 5
+      && customChips.filter(c => c.text.endsWith(' · 不可用')).every(c => c.box.disabled && !c.box.checked),
+    customChips.map(c => (c.box.disabled ? 'D' : '-') + c.text).join(' '));
+  el('cancel').click();
+  openEditor('🤖AI');
+  check('the builtin editor kept 全部来源 on',
+    el('editor').open && el('editor-title').textContent === '编辑内置策略组 · 🤖AI'
+      && document.getElementById('all-sources').checked === true
+      && document.querySelector('#fields .chips').hidden === true,
+    el('editor-title')?.textContent);
+  const builtinChips = chipRows();
+  check('the builtin checks the whole available directory: p1 and p2',
+    builtinChips.filter(c => c.box.checked).length === 2
+      && builtinChips.find(c => c.text === 'p1').box.checked === true
+      && builtinChips.find(c => c.text === 'p2').box.checked === true,
+    builtinChips.map(c => (c.box.checked ? '[x]' : '[ ]') + c.text).join(' '));
+  check('every unusable provider stays disabled and unchecked in the builtin editor',
+    builtinChips.filter(c => c.text.endsWith(' · 不可用')).length === 5
+      && builtinChips.filter(c => c.text.endsWith(' · 不可用')).every(c => c.box.disabled && !c.box.checked),
+    builtinChips.map(c => (c.box.disabled ? 'D' : '-') + c.text).join(' '));
+  el('cancel').click();
+
+  // --- R16f: a dirty draft plus an illegal gate answer: the refresh fails ---
+  // With the dirty draft pending, proxy-refresh still goes through the
+  // gate: a broken status answer must fail there - the fixed notice, no
+  // panel request, no leak of the sentinel it carried - and the dirty
+  // draft must survive untouched for a later edit.
+  const DIRTY_SENTINEL = 'R16F-SECRET-9e2b-panel-token';
+  const requestsBeforeDirtyRefresh = requests.length;
+  const gateBeforeDirtyRefresh = gateCalls.length;
+  stateAnswer = '{"schema":1,"ok":true,"code":"service.status","data":{"service":"on","hasSecret":true,"secret":"'
+    + DIRTY_SENTINEL + '"';
+  el('proxy-refresh').click();                    // truncated JSON carrying a secret, dirty draft pending
+  await waitFor(() => el('proxy-status').textContent === '服务状态读取失败，请稍后重试。',
+    'the dirty refresh still fails through the gate with the fixed notice');
+  check('the dirty failed refresh leaks neither the sentinel nor any raw text',
+    !el('proxy-status').textContent.includes(DIRTY_SENTINEL) && !el('proxy-status').textContent.includes('{')
+      && !el('proxy-status').textContent.includes('schema'),
+    el('proxy-status').textContent);
+  check('the failed gate read issued no panel request at all',
+    requests.length === requestsBeforeDirtyRefresh,
+    (requests.length - requestsBeforeDirtyRefresh) + ' requests');
+  check('the dirty refresh still went through the gate command first',
+    gateCalls.length === gateBeforeDirtyRefresh + 1 && gateCalls.every(c => c === STATUS_CMD),
+    (gateCalls.length - gateBeforeDirtyRefresh) + ' gate reads');
+  stateAnswer = statusEnvelope();                 // restore the good answer
+  openEditor('🚀主组');
+  check('the editor still opens with the untouched draft after the failed dirty refresh',
+    el('editor').open && el('entry-name').value === '🚀主组' && el('include').value === '东京\n备用',
+    el('entry-name')?.value + ' / ' + JSON.stringify(el('include')?.value));
+  el('cancel').click();
+  check('the failed dirty refresh never cleared the dirty flag', !el('editor').open && !el('groups-dirty').hidden);
+
+  // --- R16j: a pending network draft never rides the groups save ---
+  // The groups draft (include 东京+备用) stays dirty while the network
+  // strategy select dirties the network draft too. Back on groups,
+  // groups-save must run exactly one check then one save on the custom
+  // target, both carrying the same original revision and the same
+  // groups-only candidate (东京+备用 kept, no network field riding along),
+  // clear only the groups dirty flag, and leave the network draft saveable.
+  el('settings-tab').click(); el('network-tab').click();
+  const strategy = el('network-strategy');
+  strategy.value = 'prefer_ipv4';
+  strategy.dispatchEvent(new window.Event('change'));
+  check('the strategy change dirtied the network draft beside the group draft',
+    strategy.value === 'prefer_ipv4' && !el('network-save').disabled && !el('groups-dirty').hidden
+      && !el('network-dirty').hidden && el('rules-dirty').hidden,
+    strategy.value + ' / save ' + el('network-save').disabled);
+  el('groups-tab').click();
+  el('groups-save').click();
+  await waitFor(() => el('message').textContent.includes('分组已保存'), 'the groups save completes');
+  check('the save ran exactly one check then one save on the custom target',
+    policyOps.join(',') === 'check,save'
+      && policyChecks.length === 1 && policySaves.length === 1
+      && policyChecks[0].target === 'custom' && policySaves[0].target === 'custom',
+    policyOps.join(',') + ' | ' + policyChecks.length + ' checks, ' + policySaves.length + ' saves, '
+      + [policyChecks[0]?.target, policySaves[0]?.target].join('/'));
+  check('the check and the save carried the same original revision and candidate',
+    policyChecks.length === 1 && policySaves.length === 1
+      && policyChecks[0].request.revision === revision && policySaves[0].request.revision === revision
+      && JSON.stringify(policyChecks[0].request.policy) === JSON.stringify(policySaves[0].request.policy),
+    JSON.stringify([policyChecks[0]?.request.revision, policySaves[0]?.request.revision]));
+  const savedMain = policySaves[0]?.request.policy.groups.find(g => g.name === '🚀主组');
+  check('the candidate kept the custom draft - 东京+备用 - and never the network',
+    !!savedMain && savedMain.filter.include.join(',') === '东京,备用'
+      && policySaves[0].request.policy.network === undefined
+      && policySaves[0].request.policy.rules.length === 0
+      && policySaves[0].request.policy.apps.length === 0,
+    JSON.stringify(savedMain?.filter?.include) + ' / network '
+      + (policySaves[0]?.request.policy.network ? 'present' : 'absent'));
+  check('the groups save cleared the groups dirty flag and kept the network draft saveable',
+    el('groups-dirty').hidden && el('network-strategy').value === 'prefer_ipv4' && !el('network-save').disabled,
+    el('groups-dirty').hidden + ' / ' + el('network-strategy').value + ' / save ' + el('network-save').disabled);
+
+  // --- R16j: a fresh group edit checks only, against the saved revision ---
+  openEditor('🚀主组');
+  el('include').value = '东京\n备用\n追加';
+  el('accept').click();
+  await waitFor(() => !el('groups-dirty').hidden, 'the re-edit dirties the groups draft again');
+  el('groups-check').click();
+  await waitFor(() => el('message').textContent.includes('分组通过核心检查'), 'the check-only round reports its result');
+  check('the re-check ran only a check, against the saved revision',
+    policyOps.join(',') === 'check,save,check' && policyChecks.length === 2 && policySaves.length === 1
+      && policyChecks[1].target === 'custom' && policyChecks[1].request.revision === 'b'.repeat(64),
+    policyOps.join(',') + ' | ' + policyChecks.length + ' checks, ' + policySaves.length + ' saves, rev '
+      + (policyChecks[1]?.request.revision || 'none').slice(0, 8) + '…');
+  const recheckedMain = policyChecks[1]?.request.policy.groups.find(g => g.name === '🚀主组');
+  check('the re-check candidate carried the newest group draft and wrote nothing',
+    !!recheckedMain && recheckedMain.filter.include.join(',') === '东京,备用,追加'
+      && !el('groups-dirty').hidden,
+    JSON.stringify(recheckedMain?.filter?.include));
+
+  // --- R16y: the real subscriptions page drives the web-mode group binding ---
+  // With the dirty three-line groups draft (东京+备用+追加) and the pending
+  // prefer_ipv4 network draft, the subscriptions tab runs the real page: the
+  // fake web directory (p1, p2 and the plain group 普通组 - the built page's
+  // studioSelectors pass keeps 🚀proxy/🤖AI on the groups page) renders
+  // through the real createSubscriptions, its sub-groups binding editor
+  // saves 指定来源 with only p2 through the page's own controls, and the
+  // round trip must stay on the page's own lanes - exactly one bind, then
+  // exactly one custom catalog read, no extra policy save - while the group
+  // editor keeps the dirty draft (three keyword lines, still exactly p1,
+  // the fresh p3 available but unchecked) and the network draft stays
+  // saveable.
+  const bindsBefore = subBinds.length, catalogsBefore = policyCatalogs.length, savesBefore = policySaves.length;
+  el('subscriptions-tab').click();
+  await waitFor(() => !el('sub-bindings').hidden, 'the web mode shows the group bindings');
+  const groupSums = () => [...document.querySelectorAll('#sub-groups > details summary')].map(s => s.textContent);
+  check('the binding list keeps only the plain group, 🚀proxy and 🤖AI stay on the groups page',
+    groupSums().join(',') === '普通组 · 全部来源', groupSums().join(','));
+  const bindBox = document.querySelector('#sub-groups > details');
+  const bindMode = bindBox.querySelector('select');
+  bindMode.selectedIndex = 1;                     // 指定来源
+  bindMode.dispatchEvent(new window.Event('change'));
+  const bindChecks = [...bindBox.querySelectorAll('.chips input')];
+  bindChecks[0].checked = false;                  // only p2 stays checked
+  bindChecks[0].dispatchEvent(new window.Event('change'));
+  check('the binding editor offers the two web sources with p2 alone checked',
+    bindChecks.length === 2 && !bindBox.querySelector('.chips').hidden && bindChecks[1].checked,
+    bindChecks.map(c => (c.checked ? '[x]' : '[ ]')).join(' '));
+  bindBox.querySelector('button.primary').click();
+  await waitFor(() => el('sub-message').textContent.includes('已保存分组来源'), 'the page confirms the binding save');
+  check('the bind ran exactly once and decoded the exact payload',
+    subBinds.length === bindsBefore + 1 && subBinds[bindsBefore].revision === revision
+      && subBinds[bindsBefore].tag === '普通组'
+      && JSON.stringify(subBinds[bindsBefore].sources) === JSON.stringify(['p2']),
+    JSON.stringify(subBinds));
+  check('the bind was followed by exactly one custom catalog read and no extra policy save',
+    policyCatalogs.length === catalogsBefore + 1 && policyCatalogs[catalogsBefore].target === 'custom'
+      && subBinds[bindsBefore].at < policyCatalogs[catalogsBefore].at
+      && policySaves.length === savesBefore && policyOps.join(',') === 'check,save,check',
+    policyCatalogs.map(c => c.target + '@' + c.at).join(' | ') + ' / ' + policyOps.join(','));
+  check('the bind answer re-rendered the binding with its one specified source',
+    groupSums().join(',') === '普通组 · 指定来源 1', groupSums().join(','));
+  el('groups-tab').click();
+  await waitFor(() => summary('🚀主组') === '3 个节点 · 当前 AI "x" / 新 99ms', 'returning to groups re-renders the cards');
+  check('the subscription edit never cleared the groups draft', !el('groups-dirty').hidden);
+  openEditor('🚀主组');
+  check('the reopened main group editor kept the three-line keyword draft',
+    el('editor').open && el('entry-name').value === '🚀主组' && el('include').value === '东京\n备用\n追加',
+    el('entry-name')?.value + ' / ' + JSON.stringify(el('include')?.value));
+  const r16yChips = chipRows();
+  const chipOf = tag => r16yChips.find(c => c.text === tag);
+  check('the refreshed directory offers p3 available and unchecked while the draft still checks exactly p1',
+    r16yChips.length === 8 && !!chipOf('p3') && chipOf('p3').box.disabled === false
+      && chipOf('p3').box.checked === false && r16yChips.filter(c => c.box.checked).length === 1
+      && chipOf('p1').box.checked === true,
+    r16yChips.map(c => (c.box.checked ? '[x]' : c.box.disabled ? 'D' : '[ ]') + c.text).join(' '));
+  el('cancel').click();
+  check('the network draft kept prefer_ipv4 saveable and the groups draft dirty',
+    !el('editor').open && el('network-strategy').value === 'prefer_ipv4' && !el('network-save').disabled
+      && !el('groups-dirty').hidden,
+    el('network-strategy').value + ' / save ' + el('network-save').disabled + ' / dirty ' + el('groups-dirty').hidden);
+
+  // --- R16x: the packaged subscription-update actuator answers through its
+  // own injected lanes - the real window.StudioSubscriptionUpdate.create from
+  // the built subscriptions.js rides with an independent fake request and a
+  // fixed valid current: the exact backend die text passes verbatim with the
+  // log hint, a leaked backend URL collapses to the packaged fixed text (the
+  // studio-copy pass replaced 重读 with 重新读取), and nothing ever touches
+  // the network or the page bridge.
+  check('the packaged page exposes the real subscription update actuator',
+    typeof window.StudioSubscriptionUpdate?.create === 'function',
+    typeof window.StudioSubscriptionUpdate?.create);
+  {
+    const actuatorCalls = [];
+    let settle = null;
+    const fakeRequest = (op, payload, timeout) => new Promise((resolve, reject) => {
+      actuatorCalls.push([op, payload, timeout]);
+      settle = reject;
+    });
+    const fixedCurrent = () => ({ target: 'custom', blocked: false });
+    const actuator = window.StudioSubscriptionUpdate.create(fakeRequest, fixedCurrent);
+    const requestsBeforeActuator = requests.length;
+    const realExec = window.ksu.exec;
+    let bridgeCalls = 0;
+    window.ksu.exec = function (command, options, callback) {
+      bridgeCalls++;
+      return realExec.call(window.ksu, command, options, callback);
+    };
+    try {
+      const started = actuator.start('远程 1');
+      check('the actuator issued exactly one fixed literal request call',
+        actuatorCalls.length === 1 && actuatorCalls[0][0] === 'update'
+          && actuatorCalls[0].length === 3 && actuatorCalls[0][2] === 30000
+          && JSON.stringify(actuatorCalls[0][1]) === JSON.stringify({ tag: '远程 1' }),
+        JSON.stringify(actuatorCalls));
+      settle(new Error('请先启动 Studio 并应用配置。'));
+      const startedResult = await started;
+      check('the exact studio die text returns kind error with the original text plus the log hint',
+        startedResult.kind === 'error' && Object.isFrozen(startedResult)
+          && startedResult.message === '请先启动 Studio 并应用配置。 · 可到「日志」页查看已记录的失败。',
+        startedResult.kind + ' :: ' + startedResult.message);
+      const retry = actuator.start('远程 1');
+      settle(new Error('更新失败：https://secret.invalid'));
+      const retryResult = await retry;
+      check('a leaked backend URL collapses strictly to the packaged fixed text',
+        retryResult.kind === 'error'
+          && retryResult.message === '更新失败，请重新读取配置。 · 可到「日志」页查看已记录的失败。'
+          && !retryResult.message.includes('secret') && !retryResult.message.includes('http'),
+        retryResult.kind + ' :: ' + retryResult.message);
+      check('the actuator never touched the network or the page bridge',
+        requests.length === requestsBeforeActuator && bridgeCalls === 0,
+        (requests.length - requestsBeforeActuator) + ' fetches, ' + bridgeCalls + ' bridge calls');
+    } finally {
+      window.ksu.exec = realExec;
+    }
+  }
 
   await Promise.race([window.happyDOM.close().catch(() => {}), sleep(3000)]);
   console.log(`${pass} passed, ${fail} failed`);

@@ -21,12 +21,14 @@
   window.createStudioTraffic = function (deps) {
     const rootExec = deps.rootExec, scripts = deps.scripts;
     const state = deps.state, page = deps.page, hidden = deps.hidden, panel = deps.panel;
+    const active = deps.active, readTotals = deps.readTotals;  // preferred successors of the trio above
     const interval = deps.interval || 2000, timeoutMs = deps.timeoutMs || 8000;
     const windowMs = deps.windowMs || 60000, keep = deps.points || 240, gapMs = deps.gapMs || 5000;
     const backoffBase = deps.backoffMs || 1000, backoffCap = deps.backoffCapMs || 30000;
-    const $ = id => document.getElementById(id);
+    const lookup = deps.lookup;  // preferred element access: no global DOM reach when given
+    const $ = lookup || (id => document.getElementById(id));
     let busy = false, timer = 0, run = 0, baseline = null, stale = true, points = [], failures = 0;
-    let ws = null, silence = 0, retry = 0, target = '', enabled = true;
+    let ws = null, silence = 0, retry = 0, target = '', enabled = true, destroyed = false;
     const prefKey = 'studio.traffic.enabled';
     let memPref = true;  // storage-less fallback so a throwing localStorage never breaks the toggle
     const readPref = () => {
@@ -46,7 +48,7 @@
       while (n >= 1024 && u < 3) { n /= 1024; u++; }
       return (u ? (n >= 100 ? n.toFixed(0) : n.toFixed(1)) : Math.round(n)) + ' ' + units[u];
     };
-    const shouldRun = () => enabled && page() === 'overview' && state() === 'on' && !hidden();
+    const shouldRun = () => enabled && (active ? active() : page() === 'overview' && !hidden()) && state() === 'on';
     function wsPort() {
       const info = panel ? panel() : null;
       if (!info || info.secret) return 0;
@@ -108,7 +110,7 @@
       clearRate();
     }
     function scheduleRetry() {
-      if (retry || ws || !shouldRun()) return;
+      if (destroyed || retry || ws || !shouldRun()) return;
       const mine = run;
       const delay = Math.min(backoffBase * Math.pow(2, Math.min(failures - 1, 5)), backoffCap);
       retry = setTimeout(() => {
@@ -166,11 +168,12 @@
     }
     async function poll() {  // secret mode: differencing snapshots over the root bridge
       timer = 0;
+      if (destroyed) return;
       if (!shouldRun()) { pause(); return; }
       busy = true;
       const mine = ++run;
       try {
-        const data = JSON.parse(await rootExec('/system/bin/sh ' + scripts + 'studio-traffic.sh', timeoutMs));
+        const data = readTotals ? await readTotals() : JSON.parse(await rootExec('/system/bin/sh ' + scripts + 'studio-traffic.sh', timeoutMs));
         if (!Number.isInteger(data.uploadTotal) || !Number.isInteger(data.downloadTotal) ||
             data.uploadTotal < 0 || data.downloadTotal < 0) throw new Error('bad shape');
         if (mine !== run) return;
@@ -203,9 +206,10 @@
     }
     function schedule() {
       if (timer) { clearTimeout(timer); timer = 0; }
-      if (shouldRun() && target === 'auth') timer = setTimeout(poll, interval);
+      if (!destroyed && shouldRun() && target === 'auth') timer = setTimeout(poll, interval);
     }
     function tick() {
+      if (destroyed) return;  // destroyed: no collection attempt can ever restart
       if (!enabled) return;  // off: no collection attempt on any page flip, refresh or restart
       if (!shouldRun()) {
         if (state() !== 'on') reset();
@@ -233,17 +237,29 @@
     render();
     enabled = readPref();  // the stored preference decides whether anything starts at all
     const toggle = $('traffic-enabled');
+    const onToggle = () => {  // named so destroy() can unbind it
+      if (destroyed) return;
+      enabled = !!toggle.checked;
+      writePref(enabled);
+      if ($('traffic-body')) $('traffic-body').hidden = !enabled;
+      if (enabled) { status('核心运行后自动更新'); tick(); }
+      else reset('已关闭');  // timers, socket, history and in-flight results are all dropped
+    };
     if (toggle) {
       toggle.checked = enabled;
-      toggle.addEventListener('change', () => {
-        enabled = !!toggle.checked;
-        writePref(enabled);
-        if ($('traffic-body')) $('traffic-body').hidden = !enabled;
-        if (enabled) { status('核心运行后自动更新'); tick(); }
-        else reset('已关闭');  // timers, socket, history and in-flight results are all dropped
-      });
+      toggle.addEventListener('change', onToggle);
     }
     if ($('traffic-body')) $('traffic-body').hidden = !enabled;
     if (!enabled) status('已关闭');
-    return { tick, stop: () => reset() };
+    function destroy() {  // teardown: unbind the toggle, stop collection, gate every later attempt
+      if (destroyed) return;
+      destroyed = true;
+      if (toggle) toggle.removeEventListener('change', onToggle);
+      stopTimers();
+      closeSocket();
+      run++;  // late frames and in-flight reads now fail their mine !== run check
+      baseline = null; stale = true; points = []; failures = 0;
+      render();
+    }
+    return { tick, stop: () => reset(), pause, destroy };
   };

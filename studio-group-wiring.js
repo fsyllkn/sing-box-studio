@@ -21,24 +21,19 @@
       blocked: busy || switching || !revision || paused(page),
       dirty: studio.dirty('groups'),
     });
-    const groupOpenApi = async () => {
-      const fields = (await serviceRpc('state')).trim().split(/\s+/);
-      if (fields[0] !== 'on') throw Error('核心未运行，请先在总览启动或重启核心。');
-      // selected=complete: the next selection is a full config; source=complete:
-      // a full config is running even though the next selection is a template.
-      if (fields.includes('selected=complete') || fields.includes('source=complete'))
-        throw Error('完整配置模式下没有 Studio 策略组，无法切换节点。');
-      const port = Number((fields.find(field => /^panel=\d{1,5}$/.test(field)) || 'panel=0').slice(6));
-      if (!(port > 0 && port <= 65535)) throw Error('核心面板端口未知，请刷新状态后再试。');
-      const status = fields[1];
-      if (['running','running_default_providers'].includes(status) && loadedTarget !== 'custom')
-        throw Error('核心正在运行用户模板，请先把顶部目标切回用户模板并重新读取。');
-      if (['fallback','default'].includes(status) && loadedTarget !== 'defaults')
-        throw Error('核心正在运行默认模板，请先把顶部目标切回默认模板并重新读取。');
-      if (!['running','running_default_providers','fallback','default'].includes(status))
-        throw Error('核心当前状态不支持节点切换，请稍后重试或查看日志。');
-      return window.createStudioProxies({port, secret: fields.includes('secret=1'), rootExec, scripts});
-    };
+    // One shared gate object: the picker and the diagnostics below both call
+    // its openApi, which re-reads the service snapshot through the read-only
+    // StudioBridge on every operation. current() feeds it the live
+    // groups-page view - visible only on the groups tab in the foreground,
+    // not busy/switching/paused, a loaded revision, and the target still
+    // matching the top selector - and makeApi hands back a fresh
+    // createStudioProxies instance for the checked port and secret flag.
+    const groupOpenApi = window.StudioGroupGate.create(window.StudioBridge,
+      () => {
+        const c = groupContext();
+        return {active: c.visible, blocked: c.blocked || loadedTarget !== $('target').value, target: loadedTarget, revision};
+      },
+      ({port, secret}) => window.createStudioProxies({port, secret, rootExec, scripts})).openApi;
     const groupPicker = window.createStudioGroupPicker({context: groupContext, openApi: groupOpenApi});
     let diagnosticsTick = () => {};
     try {

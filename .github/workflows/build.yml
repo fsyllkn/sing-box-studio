@@ -12,13 +12,49 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: src/backend/go.mod
+          cache: false
+      - name: Test and vet the backend
+        working-directory: src/backend
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: off
+          CGO_ENABLED: 0
+        run: |
+          go test -count=1 ./... && go vet ./...
+      - name: Test the studio CLI
+        run: |
+          python3 -B tests/test_studio_cli.py
       - name: Build the release zip
         env:
+          GOTOOLCHAIN: local
+          GOPROXY: off
+          CGO_ENABLED: 0
           STUDIO_OUT_DIR: ${{ github.workspace }}/release
         run: |
           mkdir -p release
           python3 -B build-studio.py
           cat release/*.sha256
+      - name: Check for exactly one release zip
+        id: release_zip
+        env:
+          STUDIO_OUT_DIR: ${{ github.workspace }}/release
+        run: |
+          zip_path="$(find "$STUDIO_OUT_DIR" -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          zip_count="$(find "$STUDIO_OUT_DIR" -maxdepth 1 -type f -name '*.zip' | wc -l)"
+          if [ "$zip_count" -ne 1 ]; then
+            echo "expected exactly one zip in $STUDIO_OUT_DIR, found $zip_count" >&2
+            exit 1
+          fi
+          echo "path=$zip_path" >> "$GITHUB_OUTPUT"
+      - name: Test the studio package
+        env:
+          TEST_STUDIO_ZIP: ${{ steps.release_zip.outputs.path }}
+        run: |
+          python3 -B tests/test_studio_cli_package.py
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:

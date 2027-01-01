@@ -153,9 +153,11 @@ case "$1" in
             raw_tail "$name" 10239
         done
         exit 0 ;;
-    state)
+    state|snapshot)
+        # snapshot keeps the Go protocol unchanged and is a pure read. Only state
+        # repairs the stopped marker and adds the overview-only policy hint.
         service_state
-        if [ "$service" = off ]; then
+        if [ "$1" = state ] && [ "$service" = off ]; then
             sync_stopped >/dev/null 2>&1 || :
             service_state
         fi
@@ -171,6 +173,22 @@ case "$1" in
                   [(map(.path | contains("/subscriptions/")) | all), length] | join(":")' "$R/config.json" 2>/dev/null)
                 if [ -f "$R/.complete-mode" ]; then printf ' source=complete'; else
                 case "$source_info" in true:*) printf ' source=web:%s' "${source_info#*:}" ;; false:*) printf ' source=primary:%s' "${source_info#*:}" ;; esac
+                case "$1:$status" in state:running|state:running_default_providers)
+                    if [ -f "$R/.policy-origin" ] && [ ! -L "$R/.policy-origin" ]; then
+                        if digest=$(sha256sum 2>/dev/null < "$R/config.json"); then
+                            digest=${digest%% *}
+                            case "$digest" in ''|*[!0-9a-f]*) ;; *)
+                                if [ "${#digest}" = 64 ]; then
+                                    if printf 'builtin %s\n' "$digest" | /system/bin/cmp -s - "$R/.policy-origin" 2>/dev/null; then
+                                        printf ' policy=builtin'
+                                    elif printf 'user %s\n' "$digest" | /system/bin/cmp -s - "$R/.policy-origin" 2>/dev/null; then
+                                        printf ' policy=user'
+                                    fi
+                                fi ;;
+                            esac
+                        fi
+                    fi ;;
+                esac
                 fi
                 case "${api%:*}" in
                     localhost|127.0.0.1|0.0.0.0|'[::]'|'[::1]'|'')

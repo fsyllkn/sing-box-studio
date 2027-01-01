@@ -55,16 +55,21 @@ class GroupPage(unittest.TestCase):
             whitelist = z.read('webroot/whitelist.js').decode()
             prop = dict(line.split('=', 1) for line in
                         z.read('module.prop').decode().splitlines() if '=' in line)
-            # The head keeps exactly one stylesheet plus five deferred
-            # scripts, in the expected order, each stamped with a cache key
-            # derived from the release code and the referenced file's own
-            # content - recomputed here from the packed bytes.
+            # The head keeps exactly one stylesheet plus six deferred
+            # scripts (the read-only root bridge first), in the expected
+            # order, each stamped with a cache key derived from the release
+            # code and the referenced file's own content - recomputed here
+            # from the packed bytes.
             styles = re.findall(r'<link rel="stylesheet" href="([^"]+)"', index)
             scripts = re.findall(r'<script defer src="([^"]+)"></script>', index)
             self.assertEqual([r.partition('?')[0] for r in styles], ['style.css'])
             self.assertEqual([r.partition('?')[0] for r in scripts],
-                             ['whitelist-core.js', 'home.js', 'studio.js',
-                              'subscriptions.js', 'whitelist.js'])
+                             ['root-bridge.js', 'whitelist-core.js', 'home.js',
+                              'studio.js', 'subscriptions.js', 'whitelist.js'])
+            # The root bridge ships byte-exact: the packed copy must equal the
+            # refactored source file, untouched by any build-time rewrite.
+            self.assertEqual(z.read('webroot/root-bridge.js'),
+                             (ROOT / 'src' / 'webui' / 'root-bridge.js').read_bytes())
             for ref in styles + scripts:
                 name, _, query = ref.partition('?')
                 self.assertIn(f'webroot/{name}', names, ref)
@@ -81,6 +86,33 @@ class GroupPage(unittest.TestCase):
             self.assertEqual(whitelist.count('app-placeholder.svg'), 3)
             self.assertEqual(whitelist.count(quoted), 3)
             self.assertIn(f"endsWith('{quoted}')", whitelist)
+            # Reconstruct the pre-identity archive independently: the build
+            # ID hashes a sorted manifest before either identity line exists.
+            self.assertEqual(index.count('name="studio-build-id"'), 1)
+            build_meta = re.findall(r'^  <meta name="studio-build-id" content="([0-9a-f]{64})">\n',
+                                    index, re.M)
+            self.assertEqual(len(build_meta), 1)
+            module_text = z.read('module.prop').decode()
+            self.assertEqual(len(re.findall(r'^studioBuildId=', module_text, re.M)), 1)
+            build_prop = re.findall(r'^studioBuildId=([0-9a-f]{64})\n', module_text, re.M)
+            self.assertEqual(len(build_prop), 1)
+            self.assertEqual(build_meta, build_prop)
+            build_id = build_meta[0]
+            meta_line = f'  <meta name="studio-build-id" content="{build_id}">\n'
+            prop_line = f'studioBuildId={build_id}\n'
+            self.assertIn(f'  <meta name="studio-version-code" content="{prop["versionCode"]}">\n' + meta_line,
+                          index)
+            self.assertTrue(module_text.endswith(prop_line))
+            pre_identity = {name: z.read(name) for name in names if name != 'FILES.sha256'}
+            pre_identity['webroot/index.html'] = index.replace(meta_line, '', 1).encode()
+            pre_identity['module.prop'] = module_text[:-len(prop_line)].encode()
+            self.assertTrue(pre_identity['module.prop'].endswith(b'\n'))
+            manifest = ''.join(f'{sha(data)}  {name}\n'
+                               for name, data in sorted(pre_identity.items())).encode()
+            self.assertEqual(sha(manifest), build_id)
+            final_manifest = ''.join(f'{sha(z.read(name))}  {name}\n'
+                                     for name in sorted(names) if name != 'FILES.sha256').encode()
+            self.assertEqual(z.read('FILES.sha256'), final_manifest)
         for meta in ('studio-version', 'studio-version-code'):
             self.assertEqual(index.count(f'<meta name="{meta}"'), 1,
                              f'{meta} must be injected exactly once')

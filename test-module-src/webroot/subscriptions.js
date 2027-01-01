@@ -6,7 +6,7 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
   const bytes = text => new TextEncoder().encode(text);
   const fields = ['name','uri','url','file','text'];
   let target, state, kind = 'local';
-  let updatePending = false, updateSeq = 0;
+  const updater=window.StudioSubscriptionUpdate.create(request,()=>({target,blocked:!!window.policyBusy||!state}));
   const edits=new Set();
   const dirty = () => edits.size>0 || fields.some(id => !!$(id).value);
   function track(box) {
@@ -137,38 +137,23 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
     }
     if (remote) {
       // Provider updates run in their own lane: no global busy lock, a single
-      // in-flight request, and a per-target sequence so a stale reply from the
-      // previous page or profile can never overwrite the current one.
+      // in-flight request, and an epoch-plus-target recheck so a stale reply
+      // from the previous page or profile can never overwrite the current
+      // one. The single-flight actor also owns the failure-text whitelist.
       const update=element('button','更新','primary');
       update.disabled=item.enabled===false || standby;
       if (update.disabled) update.title='该订阅未启用或仅作备用，请先应用对应配置。';
       update.onclick=()=>{
-        if (updatePending || window.policyBusy || !state) return;
-        updatePending=true; updateSeq++;
-        const seq=updateSeq, mine=target, tag=item.tag;
+        const tag=item.tag;
+        const flight=updater.start(tag);
+        if (!flight) return;
         update.disabled=true; update.textContent='更新中…';
         note('正在向核心请求更新「'+tag+'」…可切换页面，完成后这里会给出结果。');
-        request('update',{tag},30000)
-          .then(()=>{ if (seq===updateSeq && mine===target) note('核心已更新「'+tag+'」。'); })
-          .catch(error=>{
-            if (seq!==updateSeq || mine!==target) return;
-            // Strict enumeration of the exact backend die texts — a fake
-            // "更新失败：" prefix must not smuggle anything through, and raw
-            // stderr never reaches the UI. Only bounded numbers (timeout
-            // seconds, HTTP status) vary. The "Test" word is rewritten to the
-            // Studio brand at build time in both this file and the script,
-            // so the literal stays in sync.
-            const known=/^(更新失败：(控制器拒绝连接，核心可能未在运行。|等待控制器响应超时（\d+s）。|控制器地址无法解析。|无法连接控制器。|控制器鉴权失败。|控制器密钥配置无效。)|核心更新失败（HTTP \d{3}）。|核心没有该订阅（HTTP 404），请核对模板并在总览重启核心。|该订阅未加载，请核对模板并在总览重启核心。|控制器未在本机监听。|控制器地址无效，请在总览重启核心。|配置有变，请重新读取订阅。|请先启动 Test 并应用配置。|操作忙，请稍后重试。|管理器命令超时，请刷新确认状态。)$/;
-            const message=(error.message||'').replace(/\s+$/,'');
-            // Only the frontend guard's own boolean marker surfaces verbatim
-            // (and without the log-page hint - nothing reached the backend).
-            // Backend stderr must pass the strict enumeration or collapse to
-            // the generic text; a forged message prefix never leaks.
-            if (error && error.studioVersionBlocked === true) note(message,true);
-            else note((known.test(message)?message:'更新失败，请重读配置。')+' · 可到「日志」页查看已记录的失败。',true);
-          })
+        flight.then(result=>{
+          if (result.kind==='ok') note('核心已更新「'+tag+'」。');
+          else if (result.kind==='error') note(result.message,true);
+        })
           .finally(()=>{
-            updatePending=false;
             if (update.isConnected) { update.disabled=item.enabled===false || standby; update.textContent='更新'; }
           });
       };
@@ -251,6 +236,7 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
     note(action+' · 请在总览启动或重启核心。');
   }
   let pendingRead, complete;
+  const reader=window.StudioSubscriptionReader.create(rpc,()=>target);
   const fullSelected=()=>target==='custom' && kind==='local' && $('full').checked;
   const fragmentSelected=()=>target==='custom' && kind==='local' && $('fragment').checked && !fullSelected();
   const fragmentName=/^(providers|base|dns|route|groups|include-packages|home-network|policy)\.json$/;
@@ -290,30 +276,28 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
     syncFull();
   }
   async function readPage() {
-    const current=target;
-    let data;
-    try { data=JSON.parse(await rpc('read')); }
-    catch (error) {
-      if (target===current && current==='custom') {
-        const meta=JSON.parse(await rpc('complete'));
-        if (target!==current) return;
-        state=null; showComplete(meta);
-        note('散装配置读取失败，仍可导入完整 JSON 或恢复已停用的完整配置。',true);
-        return;
-      }
-      throw error;
+    // The reader owns the timing and validity rules: a late or invalidated
+    // reply is stale (false, caller must stop), a surviving custom read
+    // failure falls back to the complete state, and everything else keeps
+    // the page branches exactly as they were.
+    const result=await reader.read();
+    if (result.kind==='stale') return false;
+    if (result.kind==='complete') {
+      state=null; showComplete(result.data);
+      note('散装配置读取失败，仍可导入完整 JSON 或恢复已停用的完整配置。',true);
+      return true;
     }
-    if (target!==current) return;
-    showComplete(current==='custom'?data.complete:null);
-    if (complete?.status!=='active') { render(data); syncFull(); }
+    showComplete(target==='custom'?result.data.complete:null);
+    if (complete?.status!=='active') { render(result.data); syncFull(); }
     note('');
+    return true;
   }
   $('restore-template').onclick=()=>operate(async()=>{
     if (!state || target!=='custom' || $('template').hidden || !discardExcept()) return;
     if (!confirm('恢复内置基础配置、DNS、路由和分组，并重置内置分组来源？保留订阅、白名单及额外策略。')) return;
     note('正在校验内置模板…');
     await request('restore-builtin',{fragmentRevision:state.fragmentRevision});
-    await readPage();
+    if (!(await readPage())) return;
     try { await refreshCatalog(); } catch (_) {}
     note('已备份并恢复内置模板。请核对内网来源，回总览启动或重启核心。');
   });
@@ -323,7 +307,7 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
     if (!complete || !discardExcept() || !confirm('切换配置模式？保存后需在总览启动或重启核心。')) return;
     const data=JSON.parse(await rpc('toggle-full',complete.revision));
     $('full').checked=false; showComplete(data);
-    if (data.status!=='active') await readPage();
+    if (data.status!=='active' && !(await readPage())) return;
     note('已切换，请在总览启动或重启核心。');
   });
   function open(force=false) {
@@ -340,7 +324,7 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
     }
     return operate(async()=>{
       note('正在读取配置…');
-      await readPage();
+      if (!(await readPage())) return;
       if (state) await refreshCatalog();
       // The manual re-read also refreshes the running state line; rejecting
       // the draft-discard confirm above returns before this point.
@@ -379,29 +363,45 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
         format=file.name.split('.').pop().toLowerCase(); content=new Uint8Array(await file.arrayBuffer());
       }
       if (full && format!=='json') throw Error('完整配置请选择 JSON 文件。');
-      if (!content.length || content.length>4194304) throw Error('内容不能为空或超过 4 MiB。');
-      const token=(await rpc('begin')).trim();
-      if (!/^[0-9a-f]{32}$/.test(token)) throw Error('无法开始上传。');
-      try {
-        for (let i=0;i<content.length;i+=49152) {
-          note(`正在导入 ${Math.floor(i*100/content.length)}%…`);
-          await rpc('chunk',token,String(i),encode(content.subarray(i,i+49152)));
+      data=await window.StudioSubscriptionUpload.upload(rpc,content,encode,
+        pct=>note(`正在导入 ${pct}%…`),
+        async(token,size)=>{
+          if (fragment) {
+            note('正在与当前模板一起校验…');
+            return request('fragment',{name,token,size,fragmentRevision:state.fragmentRevision});
+          }
+          if (full) {
+            note('正在使用 Sing-box 核心校验…');
+            return JSON.parse(await rpc('install-full',complete.revision,token,String(size)));
+          }
+          return request('add',{tag,format,token,size});
+        });
+      if (fragment) {
+        state=null;
+        // The post-fragment re-read owns its own outcome. A stale reply (a
+        // target switch or reset already moved the page on) still returns
+        // silently with no DOM change at all. Any settled failure - the
+        // reader's own rejection after both reads failed, or a complete
+        // fallback that leaves the page without a state - must not fall
+        // through to the bare read-failure text: the fragment already
+        // landed, so the fixed import-done notice pins that fact as an
+        // error and the form winds down exactly like the success path.
+        let page;
+        try { page=await readPage(); }
+        catch (_) { page=null; }
+        if (page===false) return;
+        $('file').value=''; syncFull(); mark();
+        if (page===null || !state) {
+          note('散件已导入，但页面读取失败，请重新读取配置，无需重复导入。',true);
+          return;
         }
-        if (fragment) {
-          note('正在与当前模板一起校验…');
-          await request('fragment',{name,token,size:content.length,fragmentRevision:state.fragmentRevision});
-          state=null; await readPage();
-          $('file').value=''; syncFull(); mark();
-          note(`${name} 已导入。保存其他草稿后重读配置，再到总览启动或重启。`); return;
-        }
-        if (full) {
-          note('正在使用 Sing-box 核心校验…');
-          showComplete(JSON.parse(await rpc('install-full',complete.revision,token,String(content.length))));
-          $($('manual').open?'text':'file').value=''; $('editor').open=false; edits.clear(); mark();
-          note('完整配置已保存，请在总览启动或重启核心。'); return;
-        }
-        data=await request('add',{tag,format,token,size:content.length});
-      } catch (e) { await rpc('cancel',token).catch(()=>{}); throw e; }
+        note(`${name} 已导入。保存其他草稿后重读配置，再到总览启动或重启。`); return;
+      }
+      if (full) {
+        showComplete(data);
+        $($('manual').open?'text':'file').value=''; $('editor').open=false; edits.clear(); mark();
+        note('完整配置已保存，请在总览启动或重启核心。'); return;
+      }
       $(kind==='link'?'uri':$('manual').open?'text':'file').value='';
     }
     $('name').value=''; mark(); render(data);
@@ -430,8 +430,11 @@ window.createSubscriptions = function (exec, scripts, setBusy, refreshCatalog, o
   $('view-close').onclick=closeView;
   $('viewer').addEventListener('close',()=>{ $('view-text').value=''; });
   return {open,get dirty(){return dirty();},reset(next){
+    // First move: the reader's epoch advances, so every in-flight read dies
+    // - including a reload of the very same template.
+    reader.invalidate();
     closeView();
-    pendingRead=null; edits.clear(); updateSeq++; target=next; state=null; complete=null; $('fragment').checked=$('full').checked=false; select('local');
+    pendingRead=null; edits.clear(); updater.invalidate(); target=next; state=null; complete=null; $('fragment').checked=$('full').checked=false; select('local');
     for (const id of fields) $(id).value='';
     $('interval').value='24h'; $('manual').open=false; mark();
     $('add').disabled=true; $('add').textContent='保存配置'; $('editor').open=false; $('manifest').hidden=true;

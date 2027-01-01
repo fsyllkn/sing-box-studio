@@ -1,6 +1,7 @@
 """Isolated migration tool and migrated-layout tests. Synthetic nodes only."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -62,6 +63,14 @@ class Migration(unittest.TestCase):
                         .replace('/data/adb/sh_singbox_test', str(self.b))
                         .replace('/data/adb/modules/A_sh_singbox_copy_test', str(self.b))
                         .replace('/data/adb/modules/A_sh_singbox', str(self.b/'none')))
+        # The three WebUI RPC scripts hardcode the shared test base; repoint the
+        # copies at this run's private base so policy reads stay in-sandbox.
+        for script in ('policy-settings.sh', 'home-settings.sh', 'app-whitelist.sh'):
+            path = self.b/'scripts'/script
+            text = path.read_text()
+            anchor = 'BASE=/data/adb/sh_singbox_test'
+            self.assertIn(anchor, text, script)
+            path.write_text(text.replace(anchor, 'BASE='+shlex.quote(str(self.b)), 1))
 
     def tool(self, *args, ok=True):
         env = dict(os.environ, SH_SINGBOX_BIN=str(CORE), SH_SINGBOX_YQ=str(fixture.YQ))
@@ -89,6 +98,8 @@ class Migration(unittest.TestCase):
         self.assertFalse(list(self.b.glob('migration-backups/*')))
 
     def test_apply_migrates_and_secondary_builds_identically(self):
+        # The home-settings read RPC validates this profile against the v2 schema.
+        self.t.put('config/home-network.json', {'version': 2, 'enabled': False, 'routes': []})
         loose = self.build()
         self.tool('apply')
         # Every loose file became .bak; fragments live in the page template.

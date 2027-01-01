@@ -7,9 +7,14 @@ op=$1 live=$2 base=$3 token=$4
 j=$base.install-lock
 case "$token" in ''|*[!0-9a-f-]*) exit 2 ;; esac
 [ -d "$j" ] && [ ! -L "$j" ] && [ ! -L "$base" ] && [ ! -L "$live" ] || exit 1
+[ ! -L "$j/guard" ] || exit 1
+if [ -e "$j/guard" ]; then [ -f "$j/guard" ] || exit 1; fi
 exec 7>>"$j/guard"
 /system/bin/flock -n 0 <&7 || exit 1
-[ "$(cat "$j/token")" = "$token" ] || exit 1
+exact_line() {
+    [ -f "$1" ] && [ ! -L "$1" ] && printf '%s\n' "$2" | /system/bin/cmp -s - "$1"
+}
+exact_line "$j/token" "$token" || exit 1
 saved=$base.backup.full.$token
 mods=$base.module-backups
 [ ! -L "$mods" ] || exit 1
@@ -18,6 +23,9 @@ ours() { [ "$(cat "$live/.hot-install-ready" 2>/dev/null)" = "$token" ]; }
 newdata() { [ "$(cat "$base/runtime/install.id" 2>/dev/null)" = "$token" ]; }
 state() { printf '%s\n' "$1" > "$j/next" && mv -f "$j/next" "$j/state"; }
 rollback() {
+    # Only known pre-commit states may recover, including from a trap.
+    # Missing, linked or malformed evidence must never undo activated data.
+    exact_line "$j/state" staged || exact_line "$j/state" switching || exact_line "$j/state" restoring || exit 1
     state restoring
     if newdata; then
         [ ! -e "$j/data" ] && [ ! -e "$base/runtime/core.pid" ] || exit 1
@@ -46,7 +54,31 @@ rollback() {
     echo "Activation cancelled. See $base.failed.$token" >&2
 }
 if [ "$op" = rollback ]; then rollback; exit 0; fi
-[ "$op" = commit ] && [ "$(cat "$j/state")" = staged ] || exit 1
+[ ! -e "$base.transaction.$token" ] && [ ! -L "$base.transaction.$token" ] || exit 1
+if exact_line "$j/state" committed; then
+    # Explicit same-token commit resume: validate evidence under the guard,
+    # then enter only the shared post-commit housekeeping below. Never swap.
+    [ "$op" = commit ] || exit 1
+    exact_line "$j/token" "$token" && exact_line "$j/state" committed || exit 1
+    [ ! -L "$saved" ] && [ ! -L "$old" ] || exit 1
+    if [ -e "$saved" ]; then [ -d "$saved" ] || exit 1; fi
+    [ -d "$live" ] && [ ! -L "$live" ] && [ -f "$live/module.prop" ] && [ ! -L "$live/module.prop" ] &&
+        [ -f "$j/new.prop" ] && [ ! -L "$j/new.prop" ] && cmp -s "$live/module.prop" "$j/new.prop" || exit 1
+    [ -d "$base" ] && [ ! -L "$base" ] && [ -d "$base/runtime" ] && [ ! -L "$base/runtime" ] || exit 1
+    exact_line "$base/runtime/install.id" "$token" &&
+        exact_line "$base/runtime/hot-install.status" 'ready: no reboot required; core not started' || exit 1
+    if [ -e "$live/.hot-install-ready" ] || [ -L "$live/.hot-install-ready" ]; then
+        exact_line "$live/.hot-install-ready" "$token" || exit 1
+    fi
+    for item in "$live/remove" "$j/data" "$j/module"; do
+        [ ! -e "$item" ] && [ ! -L "$item" ] || exit 1
+    done
+    if [ -e "$j/old.prop" ] || [ -L "$j/old.prop" ]; then
+        [ -f "$j/old.prop" ] && [ ! -L "$j/old.prop" ] && [ -d "$old" ] && [ ! -L "$old" ] &&
+            [ -f "$old/module.prop" ] && [ ! -L "$old/module.prop" ] && cmp -s "$j/old.prop" "$old/module.prop" || exit 1
+    fi
+else
+[ "$op" = commit ] && exact_line "$j/state" staged || exit 1
 trap 'rc=$?; trap - EXIT; rollback; exit "$rc"' EXIT
 trap 'exit 1' INT TERM HUP
 ours || exit 1
@@ -66,6 +98,7 @@ newdata || exit 1
 printf 'ready: no reboot required; core not started\n' > "$base/runtime/hot-install.status"
 state committed
 trap - EXIT INT TERM HUP
+fi
 # Retire the persistent label from older releases before allowing manual starts.
 # Only the real activated module may update KernelSU, never an isolated staging copy.
 label_reset=ok

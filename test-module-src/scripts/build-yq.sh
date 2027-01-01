@@ -65,6 +65,7 @@ if [ -e "$full" ] || [ -L "$full" ]; then
                 echo 'Candidate checked; dry run, runtime/config.json unchanged; provider source: user'
             else
                 chmod 600 "$snapshot"
+                rm -f "$BASE/runtime/.policy-origin" 2>/dev/null || :
                 mv -f "$snapshot" "$BASE/runtime/config.json"
                 touch "$input/mode"
                 mv -f "$input/mode" "$BASE/runtime/.complete-mode"
@@ -541,8 +542,32 @@ if [ "$SH_BUILD_DRY_RUN" = 1 ]; then
     echo "Candidate checked; dry run, runtime/config.json unchanged; provider source: $provider_source"
 else
     chmod 600 "$candidate"
+    # Descriptive metadata only: unknown/failed classification leaves no marker.
+    origin_ready=0
+    if (
+        origin=builtin
+        if [ "$build_mode" = user ] && [ "$setup" = 0 ] && [ -f "$CONFIG/policy.json" ]; then
+            active=$("$YQ" -p=json -o=json -r '
+              [(.enabled == true),
+               ([(.groups + .rules)[] | select(.enabled == true)] | length > 0)] | all
+            ' "$CONFIG/policy.json") || exit 1
+            case "$active" in true) origin=user ;; false) ;; *) exit 1 ;; esac
+        fi
+        digest=$(sha256sum < "$candidate") || exit 1
+        digest=${digest%% *}
+        [ "${#digest}" = 64 ] || exit 1
+        case "$digest" in *[!0-9a-f]*) exit 1 ;; esac
+        printf '%s %s\n' "$origin" "$digest" || exit 1
+    ) 2>/dev/null > "$input/policy-origin"; then origin_ready=1; fi
+    rm -f "$BASE/runtime/.policy-origin" 2>/dev/null || :
     mv -f "$candidate" "$BASE/runtime/config.json"
     candidate=
+    if [ "$origin_ready" = 1 ]; then
+        # -T never treats a directory (including a directory symlink) as a target.
+        ( [ ! -L "$BASE/runtime/.policy-origin" ] &&
+          [ ! -d "$BASE/runtime/.policy-origin" ] &&
+          mv -fT "$input/policy-origin" "$BASE/runtime/.policy-origin" ) 2>/dev/null || :
+    fi
     rm -f "$BASE/runtime/.complete-mode"
     echo "Configuration validated and installed; provider source: $provider_source"
 fi

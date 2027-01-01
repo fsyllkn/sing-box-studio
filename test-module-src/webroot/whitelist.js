@@ -1,13 +1,48 @@
 (function () {
   'use strict';
   const core = window.TestWhitelist;
+  // Capture at load: removing a stamped identity later cannot downgrade writes.
+  const strictBuildIdentity = !!document.querySelector('meta[name="studio-build-id"]');
   const $ = id => document.getElementById(id);
   const scripts = '/data/adb/modules/A_sh_singbox_copy_test/scripts/';
   let catalog, page = 'overview';
   const home = window.testHome;
   const sections = {enabled:'enabled', apps:'packages', rules:'rules', groups:'groups', network:'network'};
   const titles = {apps:'应用', rules:'规则', groups:'分组'};
-  const pages = ['overview','groups','rules','apps','subscriptions','logs'];
+  // Only panels with a dedicated entry participate. core-panel is the external dashboard link.
+  const layout = window.StudioLayout.compile(window.StudioLayout.pages);
+  const tabs = layout.tabs.map(tab => tab.id);
+  const topPage = id => layout.page(id).parent || id;
+  const pages = layout.pages.filter(item => $(item.id+'-tab')).map(item => item.id);
+  const panelFor = id => $($(id+'-tab').getAttribute('aria-controls'));
+  const bar = document.querySelector('nav'), menu = $('settings-menu');
+  for (const id of tabs) bar.appendChild($(id+'-tab'));
+  for (const id of pages) {
+    if (layout.page(id).parent === 'settings') menu.appendChild($(id+'-tab'));
+  }
+  const back = $('settings-back');
+  const navigation = [back, ...pages.map(id => $(id+'-tab'))];
+  back.addEventListener('click', () => {
+    const origin = $(page+'-tab');
+    $('settings-tab').click();
+    if (page === 'settings') origin.focus({preventScroll:true});
+  });
+  for (const component of layout.page('overview').shortcuts) {
+    const target = layout.owner(component);
+    if (!pages.includes(target.id)) continue;
+    const shortcut = document.createElement('button');
+    shortcut.type = 'button';
+    shortcut.dataset.open = component;
+    shortcut.textContent = target.title;
+    shortcut.setAttribute('aria-controls', panelFor(target.id).id);
+    shortcut.addEventListener('click', () => $(target.id+'-tab').click());
+    $('overview-shortcuts').appendChild(shortcut);
+    navigation.push(shortcut);
+  }
+  // The policy and home editors update their own independent indicators.
+  new MutationObserver(() => {
+    $('settings-dirty').hidden = !menu.querySelector('i:not([hidden])');
+  }).observe(menu, {subtree:true, attributes:true, attributeFilter:['hidden']});
   let selected = new Set(), original = new Set(), apps = [], revision = '', loadedTarget = '', busy = false, callbackId = 0;
   const changes = new Set();
   const scroll = $('app-scroll'), list = $('apps');
@@ -16,18 +51,20 @@
   const studio = window.createStudio(hint => {
     updateControls();
     if (!busy) message(hint || '', !!hint);
-  }, () => ({apps, intercepted:original}), async () => {
+  }, () => ({apps, intercepted:original, createAppIcon}), async () => {
     const output = await rootExec('/system/bin/sh ' + core.shellQuote(scripts+'app-routes.sh') + ' ' + core.shellQuote(loadedTarget));
     return JSON.parse(output);
   }, name => home.references(name));
   let standalone=false;
-  const paused=id=>standalone && loadedTarget==='custom' && ['apps','rules','groups'].includes(id);
+  const splitPages = ['apps','rules','home','groups'];
+  const paused=id=>standalone && loadedTarget==='custom' && splitPages.includes(id);
   function showMode(active) {
     standalone=active;
-    $('complete-hint').hidden=!paused(page);
-    for (const id of ['apps','rules','groups']) {
-      $(id+'-panel').inert=busy || paused(id);
-      $(id+'-panel').hidden=page!==id || paused(id);
+    $('complete-hint').hidden=!(paused(page) || (page==='network' && networkLocked()));
+    syncNetwork();
+    for (const id of splitPages) {
+      panelFor(id).inert=busy || paused(id);
+      panelFor(id).hidden=page!==id || paused(id);
     }
   }
   const subs = window.createSubscriptions(rootExec, scripts, setBusy, async () => {
@@ -57,7 +94,7 @@
     });
   }
   function rpc(op, target, request) {
-    // A confirmed version mismatch freezes every configuration write; reads,
+    // A mismatch (or unconfirmed stamped build) freezes configuration writes; reads,
     // checks and service/panel actions stay untouched. The shared guard is
     // defined in the version block below and exposed on window for the
     // independent scripts (home, subscriptions) to reuse.
@@ -76,15 +113,19 @@
     }
     return rootExec('/system/bin/sh ' + args.map(core.shellQuote).join(' '));
   }
+  function networkLocked() { return standalone && loadedTarget === 'custom'; }
+  function networkAvailable() {
+    return page === 'network' && !panelFor('network').hidden && !networkLocked() && loadedTarget === $('target').value;
+  }
+  function networkActive() { return networkAvailable() && !panelFor('network').inert; }
   function showMirror(data, saved=false) {
     if (typeof data.prefix!=='string' || !/^[0-9a-f]{64}$/.test(data.revision)) throw Error('代理设置读取失败');
     mirrorState=data; mirrorInput.value=data.prefix;
-    mirrorInput.disabled=$('mirror-save').disabled=$('mirror-clear').disabled=false;
     $('mirror-status').textContent=saved?'已保存，请在总览启动或重启核心。':data.prefix?'已设置加速站':'使用原始地址';
     updateControls();
   }
   $('rule-mirror').ontoggle=async()=>{
-    if (!$('rule-mirror').open || mirrorState || mirrorRead) return;
+    if (!networkActive() || !$('rule-mirror').open || mirrorState || mirrorRead) return;
     $('mirror-status').textContent='读取中…';
     const read=mirrorRead=rpc('mirror',loadedTarget);
     try { const raw=await read; if (read===mirrorRead) showMirror(JSON.parse(raw)); }
@@ -92,16 +133,23 @@
     finally { if (read===mirrorRead) mirrorRead=null; }
   };
   mirrorInput.oninput=()=>{ $('mirror-status').textContent=mirrorDirty()?'尚未保存':''; updateControls(); };
-  $('mirror-clear').onclick=()=>{ mirrorInput.value=''; mirrorInput.oninput(); };
+  $('mirror-clear').onclick=()=>{
+    if (!networkActive() || mirrorInput.disabled) return;
+    mirrorInput.value=''; mirrorInput.oninput();
+  };
   $('mirror-save').onclick=async()=>{
-    if (busy || !mirrorState || page!=='rules' || loadedTarget!==$('target').value) return;
+    if (busy || !networkActive() || mirrorInput.disabled || !mirrorDirty()) return;
     let prefix=mirrorInput.value.trim();
     if (prefix && !prefix.endsWith('/')) prefix+='/';
     if (prefix && !/^https:\/\/[a-zA-Z0-9.-]+(:[1-9]\d{0,4})?\/$/.test(prefix)) {
       $('mirror-status').textContent='请填写 HTTPS 加速站根地址。'; return;
     }
     setBusy(true);
-    try { showMirror(JSON.parse(await rpc('set-mirror',loadedTarget,{revision:mirrorState.revision,prefix})),true); }
+    try {
+      const saved=JSON.parse(await rpc('set-mirror',loadedTarget,{revision:mirrorState.revision,prefix}));
+      if (saved.prefix !== prefix) throw Error('加速站保存结果不一致');
+      showMirror(saved,true);
+    }
     catch (_) { $('mirror-status').textContent='保存失败，请检查地址或重新读取配置。'; }
     finally { setBusy(false); }
   };
@@ -230,31 +278,45 @@
   // backgrounding, so a late reply can never backfill a cleared view. Only
   // the currently visible successful text can ever be shared, and raw
   // sharing always goes through an explicit risk confirmation.
-  let rawToken=0, rawText='';
+  const logKind=()=>$('logs-kind').value==='core'?'core':'service';
+  const rawRefused='原文暂不可用（可能正在读取、读取失败或已切换类型），请刷新后重试。';
+  let rawReady=false, rawToken=0;
+  const rawUsable=()=>rawReady && page==='logs' && !document.hidden;
+  const rawView=window.StudioLogsView.create({
+    async logs(kind) {
+      const rawText=await serviceRpc(kind==='core'?'logs-raw-core':'logs-raw-module');
+      return {kind,rawText,status:'loaded'};
+    },
+    render(model) {
+      rawReady=model.status==='loaded' && !!model.rawText;
+      $('logs-raw').textContent=model.status==='loaded'
+        ? model.rawText || '暂无日志原文 · 核心未运行或日志已另存时可能为空。' : '';
+    },
+    toast() { $('logs-raw').textContent='原文读取失败，请刷新重试；下方脱敏摘要不受影响。'; },
+    confirm(risk) { return confirm(risk) && rawUsable(); },
+    writeClipboard(text) {
+      const token=rawToken;
+      return copyText($('logs-copy-raw'),text,()=>token===rawToken && rawUsable());
+    },
+    download(_,text) {
+      $('logs-status').textContent=exportText(text,'singbox-logs-raw')
+        ? '已发起原文导出（本地 txt，未脱敏）：请妥善保管文件；若未弹出保存，请改用「复制原文」。'
+        : '原文导出不可用，可能浏览器不支持下载，请改用「复制原文」。';
+    }
+  });
   function clearRawLogs() {
     rawToken++;
-    rawText='';
-    $('logs-raw').textContent='';
+    rawView.reset();
     $('logs-raw-tools').open=false;
   }
-  function rawUsable() {
-    return !!(rawText && page==='logs' && !document.hidden);
-  }
-  async function loadRawLogs() {
+  function loadRawLogs() {
     if (page!=='logs' || document.hidden) return;
-    const token=++rawToken, coreView=$('logs-kind').value==='core';
-    rawText='';
+    // Reset even on same-kind refresh so a failure cannot expose the old model.
+    rawToken++;
+    rawView.reset();
+    rawView.toggleKind(logKind());
     $('logs-raw').textContent='正在读取原文…';
-    try {
-      const text=await serviceRpc(coreView?'logs-raw-core':'logs-raw-module');
-      if (token!==rawToken) return;
-      rawText=text;
-      $('logs-raw').textContent=text||'暂无日志原文 · 核心未运行或日志已另存时可能为空。';
-    } catch (_) {
-      if (token!==rawToken) return;
-      rawText='';
-      $('logs-raw').textContent='原文读取失败，请刷新重试；下方脱敏摘要不受影响。';
-    }
+    return rawView.refresh();
   }
   // True only while the sanitized entries on screen come from a read that
   // finished successfully: while a read is running or the last one failed,
@@ -264,6 +326,9 @@
     if ($('logs-refresh').disabled) return;
     $('logs-refresh').disabled=true;
     logsReady=false;
+    logData=null;
+    $('logs-events').replaceChildren();
+    $('logs-errors').replaceChildren();
     $('logs-status').textContent='正在读取日志…';
     loadRawLogs();
     try {
@@ -317,13 +382,9 @@
   // the raw text and never stale data from a read that is running or failed.
   function summaryText() {
     if (!logsReady || !logData) return '';
-    const coreView=$('logs-kind').value==='core';
-    const {history,errors,kernel}=logData;
-    const lines=[];
-    if (!coreView && history.length) lines.push('【服务启动记录】',...history.map(s=>s.textContent));
-    const diags=coreView?kernel:errors;
-    if (diags.length) lines.push(coreView?'【内核错误与警告】':'【错误与警告】',...diags.map(s=>s.textContent));
-    return lines.join('\n');
+    const texts=entries=>entries.map(span=>span.textContent);
+    return window.StudioLogsView.summaryText({kind:logKind(),history:texts(logData.history),
+      errors:texts(logData.errors),kernel:texts(logData.kernel)});
   }
   function summaryRefused() {
     $('logs-status').textContent=logsReady?'当前类型没有可复制的脱敏摘要，也不会改用原文。'
@@ -352,7 +413,8 @@
   $('logs-copy-summary').onclick=async()=>{
     const text=summaryText();
     if (!text) { summaryRefused(); return; }
-    await copyText($('logs-copy-summary'),text);
+    const snapshot=logData, kind=logKind();
+    await copyText($('logs-copy-summary'),text,()=>logsReady && logData===snapshot && logKind()===kind && page==='logs' && !document.hidden);
   };
   $('logs-export-summary').onclick=()=>{
     const text=summaryText();
@@ -361,28 +423,13 @@
       ? '已发起摘要导出（本地 txt）；若未弹出保存，请改用「复制脱敏摘要」。'
       : '导出不可用，可能浏览器不支持下载，请改用「复制脱敏摘要」。';
   };
-  const rawCopyRisk='日志原文未经脱敏，可能包含服务器地址、账户、密钥等敏感信息。确定要复制原文吗？';
-  const rawExportRisk='导出的 txt 文件会保留未脱敏的敏感信息（地址、账户、密钥等），并一直留在设备存储中，直到你手动删除。确定要导出吗？';
-  const rawRefused='原文暂不可用（可能正在读取、读取失败或已切换类型），请刷新后重试。';
-  $('logs-copy-raw').onclick=async()=>{
+  $('logs-copy-raw').onclick=()=>{
     if (!rawUsable()) { $('logs-status').textContent=rawRefused; return; }
-    // Bind the operation to the load that produced this text: after the
-    // confirmation and again before the async fallback, the same token must
-    // still be current. A kind switch that has loaded new text must never
-    // let the old text reach the clipboard or a download.
-    const token=rawToken, stillCurrent=()=>rawToken===token && rawUsable();
-    if (!confirm(rawCopyRisk)) return;
-    if (!stillCurrent()) { $('logs-status').textContent=rawRefused; return; }
-    await copyText($('logs-copy-raw'),rawText,stillCurrent);
+    return rawView.copyRaw();
   };
   $('logs-export-raw').onclick=()=>{
     if (!rawUsable()) { $('logs-status').textContent=rawRefused; return; }
-    const token=rawToken, stillCurrent=()=>rawToken===token && rawUsable();
-    if (!confirm(rawExportRisk)) return;
-    if (!stillCurrent()) { $('logs-status').textContent=rawRefused; return; }
-    $('logs-status').textContent=exportText(rawText,'singbox-logs-raw')
-      ? '已发起原文导出（本地 txt，未脱敏）：请妥善保管文件；若未弹出保存，请改用「复制原文」。'
-      : '原文导出不可用，可能浏览器不支持下载，请改用「复制原文」。';
+    rawView.exportRaw();
   };
   // One-tap copy: the top status notices and every rendered log entry copy
   // exactly the desensitized text already on screen - no request, no
@@ -503,6 +550,13 @@
       if (fields.includes('source=complete')) labels.running='完整 Sing-box 配置';
       const text = {on:'运行中 · '+labels[status],off:status==='error'?'已停止 · 上次启动失败':'已停止',
         blocked:'请确认 Test 已启用、安装已完成且原模块已停用',recovering:'守护进程运行中 · '+(labels[status] || '恢复中'),stopping:'正在停止…'};
+      const policyFields=fields.filter(field=>field.startsWith('policy='));
+      if (state==='on' && !fields.includes('source=complete') &&
+          ['running','running_default_providers'].includes(status) && policyFields.length===1 &&
+          ['policy=builtin','policy=user'].includes(policyFields[0])) {
+        text.on='运行中 · '+(policyFields[0]==='policy=builtin'?'内置策略规则':'用户策略规则')+
+          ' · '+(status==='running'?'用户节点':'兜底节点');
+      }
       const source=fields.map(f=>/^source=(web|primary):(\d+)$/.exec(f)).find(Boolean);
       // Every extra line keeps its original condition: a reply without a
       // source, without numeric timings or without the complete-config
@@ -591,22 +645,26 @@
     const output = await rpc('list');
     return { names: output.trim().split(/\r?\n/).filter(Boolean), infos: [], source: '兼容模式：Android pm，主用户包名列表（管理器包管理 API 不可用）' };
   }
+  function syncNavigation() {
+    for (const button of navigation) button.disabled = busy || home.navigationLocked;
+  }
+  home.onNavigationChange = syncNavigation;
   function setBusy(value) {
     busy = window.policyBusy = value;
     syncSwitch();
     $('target').disabled = $('reload').disabled = value || home.busy;
-    for (const id of pages) $(id+'-panel').inert = value || paused(id);
-    for (const id of pages) $(id+'-tab').disabled = value;
+    for (const id of pages) panelFor(id).inert = value || paused(id);
+    syncNavigation();
     for (const row of rows.values()) row.input.disabled = value;
     updateControls();
     syncShared();
   }
-  // Overview network strategy: a draft select plus an explicit save button,
+  // Network strategy: a draft select plus an explicit save button,
   // mirroring the rules/groups model. Only the user-profile build ever stacks
   // the strategy, so a complete-config profile or the defaults template locks
   // the control with an explanation instead of a silent no-op.
   const strategyInput = $('network-strategy');
-  // The hint stays short: every limit and risk rides in help-overview-ip.
+  // The hint stays short: every limit and risk rides in help-network-ip.
   // The normal state only says the restart note; a non-inherited choice
   // adds just the custom-template build rejection; a locked target or a
   // disabled policy states why the strategy cannot take effect.
@@ -614,7 +672,12 @@
   function syncNetwork() {
     const saved = studio.policy.network?.ip_strategy || '';
     if (strategyInput.value !== saved) strategyInput.value = saved;
-    const locked = standalone && loadedTarget === 'custom';
+    const locked = networkLocked();
+    $('network-dirty').hidden = !studio.dirty('network') && !mirrorDirty();
+    $('rule-mirror').hidden = locked;
+    if (locked) $('rule-mirror').open = false;
+    mirrorInput.disabled = $('mirror-clear').disabled = busy || locked || !mirrorState;
+    $('mirror-save').disabled = mirrorInput.disabled || !mirrorDirty();
     strategyInput.disabled = busy || !revision || locked || loadedTarget === 'defaults';
     $('network-save').disabled = busy || strategyInput.disabled || !revision || !studio.dirty('network');
     $('network-hint').textContent = locked ? '完整配置模式下网络策略不叠加，不可编辑。'
@@ -623,20 +686,26 @@
       : (strategyInput.value ? '定制 DNS 或路由模板时构建会被拒绝。' : '') + networkBase;
   }
   strategyInput.addEventListener('change', () => {
-    if (strategyInput.disabled) { strategyInput.value = studio.policy.network?.ip_strategy || ''; return; }
+    if (!networkActive() || strategyInput.disabled) { strategyInput.value = studio.policy.network?.ip_strategy || ''; return; }
     studio.setNetwork(strategyInput.value);
     message('全局 IP 策略草稿已更新，点「保存策略」写入。');
   });
   $('network-save').addEventListener('click', async () => {
-    if (busy || page !== 'overview' || !revision || !studio.dirty('network') || $('target').value !== loadedTarget) return;
+    if (busy || !networkActive() || loadedTarget !== 'custom' || !revision || !studio.dirty('network')) return;
     setBusy(true); message('正在检查全局 IP 策略…');
     try {
       const request = {revision, policy:studio.candidate('network')};
-      const report = JSON.parse(await rpc('check',loadedTarget,request));
+      const report = JSON.parse(await rpc('check','custom',request));
       if (typeof report.warning !== 'boolean') throw Error('候选检查未返回有效结果');
       if (report.warning && !confirm('候选配置通过检查，但有来源或回退警告。仍要保存？')) { message('未写入配置。'); return; }
+      // A service status reply can pause the user template while check is pending.
+      if (!networkAvailable() || loadedTarget !== 'custom' || revision !== request.revision) {
+        message('配置状态已变化，未写入配置。'); return;
+      }
       message('检查通过，正在保存…');
-      install(JSON.parse(await rpc('save',loadedTarget,request)),'network');
+      const saved = JSON.parse(await rpc('save','custom',request));
+      if (saved.policy?.network?.ip_strategy !== request.policy.network?.ip_strategy) throw Error('策略保存结果不一致，请重新读取。');
+      install(saved,'network');
       message('全局 IP 策略已保存 · 需在总览重启核心生效。' + (dirty() || home.dirty ? '其他页草稿已保留。' : ''));
     } catch (error) { message(error.message, true); }
     finally { setBusy(false); }
@@ -655,7 +724,7 @@
       const pending = pageDirty(id);
       if (id !== 'apps') $(id+'-check').disabled = busy || !revision;
       $(id+'-save').disabled = busy || !revision || !pending;
-      $(id+'-dirty').hidden = !pending && !(id==='rules' && mirrorDirty());
+      $(id+'-dirty').hidden = !pending;
       const count = $(id === 'apps' ? 'count' : id+'-count');
       count.className = pending ? 'pending' : '';
       count.textContent = revision ? (id === 'apps' ? counts[id] : counts[id]+(pending ? ' · 未保存' : '')) : '未载入';
@@ -672,6 +741,13 @@
   function choose(name, value) {
     if (value) selected.add(name); else selected.delete(name);
     if (original.has(name) === value) changes.delete(name); else changes.add(name);
+  }
+  function createAppIcon(app) {
+      const icon = document.createElement('img'); icon.className = 'app-icon'; icon.alt = ''; icon.width = 32; icon.height = 32;
+      icon.loading = 'lazy'; icon.decoding = 'async';
+      icon.src = app.installed && window.ksu ? 'ksu://icon/' + encodeURIComponent(app.packageName) : 'app-placeholder.svg';
+      icon.addEventListener('error', () => { if (!icon.src.endsWith('app-placeholder.svg')) icon.src = 'app-placeholder.svg'; });
+      return icon;
   }
   function createRow(app) {
       const label = document.createElement('label'); label.className = 'app';
@@ -748,10 +824,7 @@
         // already names it, the box keeps its own aria-label.
         lan.append(box);
       }
-      const icon = document.createElement('img'); icon.className = 'app-icon'; icon.alt = ''; icon.width = 32; icon.height = 32;
-      icon.loading = 'lazy'; icon.decoding = 'async';
-      icon.src = app.installed && window.ksu ? 'ksu://icon/' + encodeURIComponent(app.packageName) : 'app-placeholder.svg';
-      icon.addEventListener('error', () => { if (!icon.src.endsWith('app-placeholder.svg')) icon.src = 'app-placeholder.svg'; });
+      const icon = createAppIcon(app);
       input.setAttribute('aria-label','接管 '+app.label);
       // The status badge (系统/用户/未找到) rides the package line beside
       // the name text, keeping the title row for the app name and FakeIP
@@ -829,6 +902,7 @@
   function install(state, scope) {
     core.validatePackages(state.packages);
     if (!/^[0-9a-f]{64}$/.test(state.revision) || state.policy?.version !== 1) throw new Error('无效的配置版本，请重新读取');
+    clearHistory();
     revision = state.revision;
     if (!scope || scope === 'apps') {
       original = new Set(state.packages); selected = new Set(original); changes.clear();
@@ -848,6 +922,7 @@
     if (busy || home.busy) { $('target').value = loadedTarget; return; }
     if ((dirty() || home.dirty) && !confirm('重新读取会放弃所有页面未保存的修改，继续吗？')) { $('target').value = loadedTarget; return; }
     const target = $('target').value;
+    clearHistory();
     loadedTarget = target;
     ++sharedRead; sharedState=null; sharedInput.checked=false;
     showMode(standalone);
@@ -920,7 +995,18 @@
   }
   async function submit(scope, op) {
     if (busy || home.busy || scope !== page || !revision || (op === 'save' && !pageDirty(scope))) return;
-    if ($('target').value !== loadedTarget) { message('配置目标已改变，请重新读取。', true); return; }
+    const target = loadedTarget, originalRevision = revision, panel = panelFor(scope);
+    const refused = () => { message('页面状态或编辑模板已变化，未写入配置。请核对后重试。', true); return false; };
+    // setBusy makes the editor inert while this operation owns it. Check an
+    // external inert state at entry, then track visibility, pause and identity
+    // across every wait before issuing the write.
+    const canSave = () => (scope === page && !panel.hidden && !paused(scope) && !home.busy &&
+      loadedTarget === target && $('target').value === target && revision === originalRevision) || refused();
+    if (panel.hidden || panel.inert || paused(scope)) { if (op === 'save') refused(); return; }
+    if ($('target').value !== target) {
+      if (op === 'save') refused(); else message('配置目标已改变，请重新读取。', true);
+      return;
+    }
     const title = titles[scope];
     // The rules save stays visibly busy through the whole check + write:
     // the label names the running phase, native disabled plus aria-busy
@@ -936,20 +1022,26 @@
     if (button) { button.disabled = true; button.setAttribute('aria-busy','true'); button.textContent = '检查中…'; }
     setBusy(true); message(op === 'preview' ? '正在读取本地节点名称…' : `正在检查${title}…`);
     try {
-      if (button) await nextPaint();
-      const request = {revision, policy:studio.candidate(sections[scope])};
+      if (button) { await nextPaint(); if (!canSave()) return; }
+      const request = {revision:originalRevision, policy:studio.candidate(sections[scope])};
       if (op === 'preview') {
-        studio.preview(JSON.parse(await rpc('preview',loadedTarget,request)));
+        studio.preview(JSON.parse(await rpc('preview',target,request)));
         message('已预览启用组的本地缓存，每个来源最多显示 100 个名称。'); return;
       }
-      const report = JSON.parse(await rpc('check',loadedTarget,request));
+      const report = JSON.parse(await rpc('check',target,request));
       if (typeof report.warning !== 'boolean') throw Error('候选检查未返回有效结果');
       const off = !request.policy.enabled ? '总开关已关闭，核心检查不包含自定义分组、规则和应用出站。' : '';
       const note = (report.warning ? '候选配置通过检查，但有来源或回退警告。' : (off ? '候选配置' : title)+'通过核心检查。') + off;
-      if (op === 'check' || (report.warning && !confirm(note+'仍要保存？'))) { message(note+'未写入配置。'); return; }
+      if (op === 'check') { message(note+'未写入配置。'); return; }
+      if (!canSave()) return;
+      if (report.warning) {
+        if (!confirm(note+'仍要保存？')) { message(note+'未写入配置。'); return; }
+        if (!canSave()) return;
+      }
       message('检查通过，正在保存…');
       if (button) { button.textContent = '保存中…'; await nextPaint(); }
-      install(JSON.parse(await rpc('save',loadedTarget,request)),scope);
+      if (!canSave()) return;
+      install(JSON.parse(await rpc('save',target,request)),scope);
       message(`${title}已保存 · 待应用，请在总览启动或重启核心。` + off + (dirty() || home.dirty ? '其他页草稿已保留。' : ''));
     } catch (error) { message(error.message, true); }
     finally {
@@ -965,30 +1057,48 @@
     $(scope+'-'+op).addEventListener('click', () => submit(scope,op));
   }
   $('preview').addEventListener('click', () => submit('groups','preview'));
+  let historyGeneration = 0;
+  function clearHistory() {
+    historyGeneration++;
+    for (const button of $('backups').querySelectorAll('button')) button.disabled = true;
+    $('backups').replaceChildren();
+  }
+  const historyVisible = () => page === 'history' && !panelFor('history').hidden;
+  const historyActive = () => historyVisible() && !panelFor('history').inert;
   $('history').onclick = async () => {
-    if (busy) return;
+    if (busy || home.busy || !historyActive() || !loadedTarget || $('target').value !== loadedTarget) return;
+    clearHistory();
+    const generation = historyGeneration, target = loadedTarget, originalRevision = revision;
+    // setBusy makes this panel inert during the list read; visibility, target
+    // and generation still decide whether its pending reply belongs here.
+    const current = () => historyVisible() && generation === historyGeneration && revision === originalRevision &&
+      loadedTarget === target && $('target').value === target;
     setBusy(true);
     try {
-      const data = JSON.parse(await rpc('history',loadedTarget));
-      if (revision && data.revision !== revision) throw Error('配置已变化，请重新读取后查看历史');
-      const box = $('backups'); box.replaceChildren();
-      if (!data.backups.length) box.textContent = '此模板暂无历史';
-      for (const backup of data.backups) {
-        const btn = document.createElement('button'); btn.textContent = '恢复 '+backup.slice(0,15)+' · '+backup.slice(-6);
+      const reply = await rpc('history',target);
+      if (!current()) return;
+      // A damaged policy can still be recovered using the list's revision.
+      const view = window.StudioHistoryView.parse(reply, revision);
+      const box = $('backups');
+      if (!view.entries.length) box.textContent = view.emptyText;
+      for (const entry of view.entries) {
+        const btn = document.createElement('button'); btn.textContent = entry.label;
         btn.onclick = async () => {
-          if (busy) return;
-          if (!catalog) { message('模板目录不可用，请先重新读取。',true); return; }
-          if (!confirm('恢复此模板的自定义策略开关、应用、规则和分组？相关草稿将被替换，服务状态和回家路由不受影响。恢复前会备份现有文件。')) return;
-          setBusy(true);
+          if (busy || home.busy || !historyActive() || !current()) return;
           try {
-            install(JSON.parse(await rpc('restore',loadedTarget,{revision:data.revision,backup})));
-            message('已恢复策略与名单，请检查后在总览启动或重启核心。');
+            const plan = window.StudioHistoryView.planRestore(view, entry.id, !!catalog, revision);
+            if (plan.blocked) { message(plan.blocked,true); return; }
+            if (!confirm(plan.confirmText) || busy || home.busy || !historyActive() || !current()) return;
+            setBusy(true);
+            try {
+              install(JSON.parse(await rpc('restore',target,plan.request)));
+              message(plan.successText);
+            } finally { setBusy(false); }
           } catch (error) { message(error.message,true); }
-          finally { setBusy(false); }
         };
         box.append(btn);
       }
-    } catch (error) { message(error.message,true); }
+    } catch (error) { if (current()) message(error.message,true); }
     finally { setBusy(false); }
   };
   $('search').addEventListener('input', () => { searchPending = true; schedulePaint(); });
@@ -1043,7 +1153,7 @@
     if (!start || start.page!==page || event.touches.length || swipeBlocked() || !window.getSelection().isCollapsed) return;
     const point=event.changedTouches[0], dx=point.clientX-start.x;
     if (Math.abs(dx)<Math.max(52,Math.min(84,window.innerWidth*0.15)) || Math.abs(dx)<1.8*Math.abs(point.clientY-start.y)) return;
-    const next=pages[pages.indexOf(page)-Math.sign(dx)];
+    const next=tabs[tabs.indexOf(topPage(page))-Math.sign(dx)];
     if (next) $(next+'-tab').click();
   },{passive:true});
   let flashNode = null, flashTimer = 0;
@@ -1121,17 +1231,25 @@
   });
   for (const id of pages) {
     $(id+'-tab').addEventListener('click', () => {
-      const direction=Math.sign(pages.indexOf(id)-pages.indexOf(page));
+      if (busy || home.navigationLocked) return;
+      const direction=Math.sign(tabs.indexOf(topPage(id))-tabs.indexOf(topPage(page))) ||
+        Math.sign(pages.indexOf(id)-pages.indexOf(page));
       offsets.set(page, helpJump ? helpJump.y : window.scrollY);
       dismissHelp(true);
+      if (page === 'history' && id !== page) clearHistory();
       page = id;
       for (const p of pages) {
-        $(p+'-panel').hidden = page !== p;
-        $(p+'-help').hidden = page !== p;
-        $(p+'-tab').setAttribute('aria-pressed',String(page === p));
+        panelFor(p).hidden = page !== p;
+        const help = $(p+'-help');
+        if (help) help.hidden = page !== p;
       }
+      for (const tab of tabs) $(tab+'-tab').setAttribute('aria-pressed',String(topPage(page) === tab));
+      back.hidden = !layout.page(page).parent;
+      if (!back.hidden) back.focus({preventScroll:true});
       showMode(standalone);
-      $('message').hidden = page === 'subscriptions' || page === 'logs';
+      if (!paused(page)) panelFor(page).dispatchEvent(new Event('studio:enter'));
+      $('message').hidden = page === 'subscriptions' || page === 'logs' || page === 'about';
+      $('profile-toolbar').hidden = page === 'about';
       $('target').parentElement.hidden = $('reload').hidden = page === 'logs';
       $('logs-title').hidden = $('logs-refresh').hidden = page !== 'logs';
       if (page === 'logs') showLogs();
@@ -1144,7 +1262,7 @@
       if (direction) {
         animation?.finish();
         window.scrollTo(0,offsets.get(page)||0);
-        const panel=$(page+'-panel');
+        const panel=panelFor(page);
         if (panel.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
           // Stay inside the narrowest page gutter, including on small phones.
           const shift=8;
@@ -1161,25 +1279,29 @@
   // the three-state status reaches the DOM for tests; the parsed numbers
   // stay internal for later diagnostics. Any deviation - missing or
   // duplicated lines, malformed values, bridge failure - collapses to
-  // unknown without exposing any command output.
+  // unknown without exposing any command output. About and diagnostics
+  // share the validated version projection below.
   const versionState = { status: 'unknown', meta: null, module: null };
   let versionReadPending = false;
   const versionAlert = $('version-alert'), versionWarn = $('version-warn');
-  // Runtime diagnostics header: a compact version line and the last
-  // hot-install record. Both elements only exist in the built page (the
-  // panel is injected at build time), so every access is null-guarded.
+  // About works without the optional, build-injected diagnostics panel.
+  // Both version lines project the same state; neither starts a read.
   const diagVersionLine = document.getElementById('diag-version');
+  const aboutVersionLine = $('about-version');
   const diagInstallLine = document.getElementById('diag-install');
   const renderDiagVersion = () => {
-    if (!diagVersionLine) return;
+    let text;
     if ((versionState.status === 'match' || versionState.status === 'mismatch')
         && versionState.meta && versionState.module) {
       const m = versionState.meta, d = versionState.module;
-      diagVersionLine.textContent = `WebUI ${m.version}（${m.code}）· 模块 ${d.version}（${d.code}）· ${versionState.status === 'match' ? '一致' : '不一致'}`;
+      text = `WebUI ${m.version}（${m.code}）· 模块 ${d.version}（${d.code}）· ${versionState.status === 'match' ? '一致' : '不一致'}`;
     } else if (versionState.meta) {
-      diagVersionLine.textContent = `WebUI ${versionState.meta.version}（${versionState.meta.code}）· 模块未确认`;
+      text = `WebUI ${versionState.meta.version}（${versionState.meta.code}）· 模块未确认`;
     } else {
-      diagVersionLine.textContent = '版本未确认';
+      text = '版本未确认';
+    }
+    for (const line of [diagVersionLine, aboutVersionLine]) {
+      if (line) line.textContent = text;
     }
   };
   // One read-only cat per open/refresh, never polled. Only the three exact
@@ -1207,7 +1329,7 @@
     finally { hotInstallPending = false; }
   };
   const readModuleVersion = async () => {
-    if (!document.querySelector('meta[name="studio-version"]')) return;
+    if (!strictBuildIdentity && !document.querySelector('meta[name="studio-version"]')) return;
     if (versionReadPending) return;
     versionReadPending = true;
     try {
@@ -1226,10 +1348,16 @@
       if (!/^\d+\.\d+\.\d+$/.test(metaVersionText) || !/^\d+$/.test(metaCodeText)
         || !Number.isSafeInteger(metaCode) || metaCode < 1) throw Error('bad meta value');
       versionState.meta = { version: metaVersionText, code: metaCode };
+      let metaBuild = '';
+      if (strictBuildIdentity) {
+        const tags = document.querySelectorAll('meta[name="studio-build-id"]');
+        if (tags.length !== 1 || !/^[0-9a-f]{64}$/.test(tags[0].content)) throw Error('bad build meta');
+        metaBuild = tags[0].content;
+      }
       versionState.module = null;
       const prop = scripts.replace(/scripts\/$/, '') + 'module.prop';
       const output = await rootExec('/system/bin/sh -c ' + core.shellQuote(
-        "sed -n '/^version=/p;/^versionCode=/p' " + core.shellQuote(prop)), 3000);
+        "sed -n '/^version=/p;/^versionCode=/p" + (strictBuildIdentity ? ';/^studioBuildId=/p' : '') + "' " + core.shellQuote(prop)), 3000);
       const versionLines = output.split('\n').filter(l => l.startsWith('version='));
       const codeLines = output.split('\n').filter(l => l.startsWith('versionCode='));
       if (versionLines.length !== 1 || codeLines.length !== 1) throw Error('not unique');
@@ -1238,14 +1366,21 @@
       const code = Number(codeText);
       if (!/^\d+\.\d+\.\d+$/.test(version) || !/^\d+$/.test(codeText)
         || !Number.isSafeInteger(code) || code < 1) throw Error('bad module value');
+      let moduleBuild = '';
+      if (strictBuildIdentity) {
+        const lines = output.split('\n').filter(l => l.startsWith('studioBuildId='));
+        if (lines.length > 1 || (lines.length === 1 && !/^studioBuildId=[0-9a-f]{64}$/.test(lines[0])))
+          throw Error('bad module build');
+        if (lines.length === 1) moduleBuild = lines[0].slice(14);
+      }
       versionState.module = { version, code };
       versionState.status = versionState.meta.version === version && versionState.meta.code === code
+        && (!strictBuildIdentity || metaBuild === moduleBuild)
         ? 'match' : 'mismatch';
     } catch (_) { versionState.status = 'unknown'; versionState.module = null; }
     finally {
       document.documentElement.dataset.studioVersionStatus = versionState.status;
-      // The banner is the only visible outcome, and only for a confirmed
-      // mismatch - match and unknown stay silent.
+      // The warning banner remains reserved for a confirmed mismatch.
       versionAlert.hidden = versionState.status !== 'mismatch';
       versionWarn.hidden = true;
       renderDiagVersion();
@@ -1261,17 +1396,20 @@
   // marker already matches, no second reload - the banner asks to re-enter
   // the manager instead. No restart, no cache clearing, no auto navigation.
   const versionWarnText = text => { versionWarn.textContent = text; versionWarn.hidden = false; };
-  // Shared configuration-write guard: a confirmed mismatch - including its
-  // re-check window, since the status holds until the new read lands -
-  // freezes every configuration write across all scripts. Blocked calls
+  // Shared configuration-write guard: stamped builds require a confirmed
+  // match and no pending re-check; legacy pages retain mismatch-only gating.
+  // Both freeze every configuration write across all scripts. Blocked calls
   // fail with a Chinese message and the draft stays untouched. Reads,
   // checks and service/panel actions are never affected.
   window.__studioGuardConfigWrite = label => {
-    if (versionState.status !== 'mismatch') return;
+    if (strictBuildIdentity ? versionState.status === 'match' && !versionReadPending : versionState.status !== 'mismatch') return;
     // Frontend-generated only: the boolean marker lets callers (e.g. the
     // subscription update lane) tell this trusted error apart from backend
     // stderr without pattern-matching message text.
-    const error = Error(`WebUI 与模块版本不一致，已阻止${label || '保存'}：请先在本地另行记录未保存的修改，再退出管理器重新打开。`);
+    const confirmedMismatch = versionState.status === 'mismatch' && (!strictBuildIdentity || !versionReadPending);
+    const error = Error(confirmedMismatch
+      ? `WebUI 与模块版本不一致，已阻止${label || '保存'}：请先在本地另行记录未保存的修改，再退出管理器重新打开。`
+      : 'WebUI 与模块版本尚未确认，已阻止保存：请先在本地另行记录未保存的修改，再退出管理器重新打开。');
     error.studioVersionBlocked = true;
     throw error;
   };

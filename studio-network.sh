@@ -2,8 +2,12 @@
 # automatically forced onto FakeIP for A/AAAA (A only under ipv4_only) with
 # every other query type resolved through a DoH server detoured by that same
 # group, while its HTTPS/SVCB queries keep the stock empty answer instead of
-# being swallowed by that DoH rule. Under ipv4_only the eBPF inbound keeps
-# taking IPv6 over, dns.strategy plus a global AAAA empty answer (which
+# being swallowed by that DoH rule.
+# Selector-app DNS and explicit package routes outrank all three modes;
+# scoped ads rejects and the LAN/v6 route guards still outrank those apps.
+# Ordinary apps keep the original mode/rule order and selector defaults.
+# Under ipv4_only the eBPF inbound keeps taking IPv6 over, dns.strategy plus
+# a global AAAA empty answer (which
 # outranks every mode, FakeIP and DoH rule, never relying on strategy alone)
 # stop v6 resolution, and one route-level ip_version:6 reject placed right
 # after the DNS-hijack guard and ahead of every mode/home rule drops every
@@ -22,16 +26,18 @@
 # large application lists. Assembled into build-yq.sh after the modes/trial
 # layers and before config validation. Only a user-profile build on the
 # stock DNS/route templates stacks this; when a template is customized an
-# explicit ipv4_only or lan:true cannot be enforced safely, so the build is
-# refused with an explanation instead of silently half-applying it, while
+# explicit ipv4_only, lan:true or selector-app DNS forcing cannot be enforced
+# safely, so the build is refused instead of silently half-applying it. DNS
+# refusals exit 78 to prevent fallback from bypassing the protection, while
 # fallback, mixed recovery, complete and setup builds never stack this and
-# policies without the new fields produce byte-identical configurations to
-# previous releases. Overrides onto direct or reject targets stay plain
+# policies without forced apps or network settings retain the previous
+# configurations byte-for-byte. Overrides onto direct or reject targets stay plain
 # whitelist entries: no forcing, no warning. No block outbound is ever
 # generated; LAN and ipv4_only limits use route rejects only, and the
 # Guard/Compatible/zero-match handling is untouched.
 nx_plan=
 nx_die() { [ -z "$nx_plan" ] || rm -f "$nx_plan"; exit 1; }
+nx_dns_die() { [ -z "$nx_plan" ] || rm -f "$nx_plan"; exit 78; }
 if [ "$setup" = 0 ] && [ "$build_mode" = user ] && [ -f "$CONFIG/policy.json" ]; then
     nx_plan=$(mktemp "$BASE/runtime/.nx-plan.XXXXXX") || exit 1
     CONFIG="$CONFIG" "$YQ" -p=json -o=json '
@@ -149,25 +155,52 @@ if [ "$setup" = 0 ] && [ "$build_mode" = user ] && [ -f "$CONFIG/policy.json" ];
         # per-app forcing below then only takes over A queries. An explicit
         # ipv4_only cannot ride on strategy alone, so a customized dns
         # template (where the AAAA rule cannot be inserted) refuses the build
-        # instead of half-applying it; plain forcing on a customized dns
-        # template stays a warning, like before.
+        # instead of half-applying it. Selector-app forcing also refuses a
+        # customized DNS template; both refusals block automatic fallback.
         nx_fake=$("$YQ" -p=json -o=json -r '(.apps | length)' "$nx_plan") || nx_die
         if [ "$nx_ipv4" = true ] && [ "$(sha256sum "$CONFIG/dns.json" | cut -d' ' -f1)" != '@DNS_HASH@' ]; then
             echo 'ERROR: network policy ipv4_only refused; the dns template is customized, restore the stock dns template or clear network.ip_strategy' >&2
-            nx_die
+            nx_dns_die
         fi
         if { [ "$nx_fake" != 0 ] || [ "$nx_ipv4" = true ]; } && [ "$(sha256sum "$CONFIG/dns.json" | cut -d' ' -f1)" = '@DNS_HASH@' ]; then
             if [ "$nx_ipv4" = true ]; then
                 "$YQ" -p=json -o=json -i '
                   .dns.rules = ([{"query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR"}] + (.dns.rules // []))
-                ' "$candidate" || nx_die
+                ' "$candidate" || {
+                    echo 'ERROR: network policy DNS forcing refused; DNS insertion failed' >&2
+                    nx_dns_die
+                }
             fi
             # Per managed package: A/AAAA rank above the cn/private direct
             # rules, every other query type (including HTTPS/SVCB's empty
             # answer, which must not be swallowed) goes to a DoH server
             # detoured through the app's own group and reusing the dns-proxy
-            # upstream. Ads keep their leading reject.
+            # upstream. Scoped ads rejects lead the forced rules, ahead of
+            # every mode; ordinary apps retain all original rules in order.
             if [ "$nx_fake" != 0 ]; then
+                # Validate the actual candidate, not just the stock input
+                # hash: earlier layers may remove upstreams or occupy tags.
+                # Every target must be safe; unrelated dns-app tags do not
+                # compensate for a missing or conflicting target server.
+                nx_dns_ready=$(PLAN="$nx_plan" "$YQ" -p=json -o=json -r '
+                  load(strenv(PLAN)) as $p |
+                  ([.dns.servers[]? | select(.tag == "dns-proxy")]) as $proxy |
+                  ([.dns.servers[]? | select(.tag == "dns-fakeip")]) as $fake |
+                  ([.dns.servers[]? | .tag]) as $tags |
+                  ([$p.apps[] | .group] | unique) as $groups |
+                  ([ $groups[] as $g |
+                    {"conflict": (($tags | map(. == ("dns-app-" + $g))) | any)} ] |
+                    map(.conflict) | any) as $conflict |
+                  [ (($proxy | length) == 1),
+                    (($proxy[0].server | tag) == "!!str"),
+                    (($proxy[0].server | length) > 0),
+                    (($fake | length) == 1), ($fake[0].type == "fakeip"),
+                    ($conflict == false) ] | all
+                ' "$candidate") || nx_dns_ready=false
+                if [ "$nx_dns_ready" != true ]; then
+                    echo 'ERROR: network policy DNS forcing refused; invalid dns-proxy upstream, dns-fakeip server or dns-app tag conflict' >&2
+                    nx_dns_die
+                fi
                 PLAN="$nx_plan" "$YQ" -p=json -o=json -i '
                   load(strenv(PLAN)) as $p |
                   ([.dns.servers[]? | .tag]) as $tags |
@@ -187,21 +220,34 @@ if [ "$setup" = 0 ] && [ "$build_mode" = user ] && [ -f "$CONFIG/policy.json" ];
                   ([ $per2[] | select(.doh == true) ] |
                     map({"package_name": .packages, "server": ("dns-app-" + .group)})) as $dohRules |
                   (.dns.rules // []) as $rules |
-                  (([$rules | to_entries[] | select((.value.action == "reject") and
-                      ((.value.rule_set // []) | map(. == "ads") | any)) | .key] | .[0]) // -1) as $ads |
-                  ($ads + 1) as $at |
+                  ([ $per2[].packages[] ] | unique) as $packages |
+                  ([ $rules[] | select((.action == "reject") and
+                      ((.rule_set // []) | map(. == "ads") | any)) ] |
+                      map({"action":"reject","rule_set":["ads"],"package_name":$packages})) as $adsRules |
+                  ([1] | map(select($p.ipv4 == true)) | .[0] // 0) as $at |
+                  (.route.rules // []) as $routes |
+                  (([$routes | to_entries[] |
+                      select((.value.clash_mode != null) or
+                        ((.value.ip_is_private == true) and (.value.outbound == "direct"))) |
+                      .key] | .[0]) // ($routes | length)) as $routeAt |
+                  ([ $per2[] | {"package_name": .packages,
+                      "action": "route", "outbound": .group} ]) as $appRoutes |
                   .dns.servers += ([ $per2[] | select(.doh == true) ] |
                     map({"type": "https", "tag": ("dns-app-" + .group), "server": $upstream, "detour": .group})) |
-                  .dns.rules = (($rules | .[:$at]) + $fakeipRules + $emptyRules + $dohRules + ($rules | .[$at:]))
-                ' "$candidate" || nx_die
-                nx_total=$("$YQ" -p=json -o=json -r '[.apps[] | .group] | unique | length' "$nx_plan") || nx_die
-                nx_made=$("$YQ" -p=json -o=json -r '[.dns.servers[]? | select(((.tag | test("^dns-app-")) and ((.detour | length) > 0)))] | length' "$candidate") || nx_die
-                if [ "$nx_made" -lt "$nx_total" ]; then
-                    echo 'WARNING: network policy DoH servers skipped for some groups (missing dns-proxy upstream or tag conflict)' >&2
-                fi
+                  .dns.rules = (($rules | .[:$at]) + $adsRules + $fakeipRules + $emptyRules + $dohRules + ($rules | .[$at:])) |
+                  # Keep every original package rule, including mixed-package
+                  # entries; only the planned forced intersection gets priority.
+                  # The stock sniff/hijack and newly added LAN/v6 rejects are
+                  # before the first mode/private-direct rule and stay ahead.
+                  .route.rules = (($routes | .[:$routeAt]) + $appRoutes + ($routes | .[$routeAt:]))
+                ' "$candidate" || {
+                    echo 'ERROR: network policy DNS forcing refused; DNS insertion failed' >&2
+                    nx_dns_die
+                }
             fi
         elif [ "$nx_fake" != 0 ] || [ "$nx_ipv4" = true ]; then
-            echo 'WARNING: network policy DNS rules skipped; the dns template is customized' >&2
+            echo 'ERROR: network policy DNS forcing refused; the dns template is customized' >&2
+            nx_dns_die
         fi
     fi
 fi
