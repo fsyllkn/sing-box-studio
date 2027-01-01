@@ -36,9 +36,22 @@ svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.8; fill: 
 .symbols { position: absolute; width: 0; height: 0; }
 button, a, input, select, textarea { color: inherit; font: inherit; min-width: 0; }
 button, a, select, summary, .app, input[type=checkbox] { cursor: pointer; touch-action: manipulation; }
+/* WebView tap highlights paint as a square overlay regardless of the
+   control's own shape. They close on the real tap targets only - plain
+   text and log lines keep their long-press selection - and the rounded
+   :active feedback below replaces the native flash. */
+button, a, select, summary, input[type=checkbox], label:has(input[type=checkbox]), .app-lan { -webkit-tap-highlight-color: transparent; }
+/* Shared 12px press shape for checkbox labels (the .app rows included),
+   summary folds and the LAN cell. :where keeps this at zero specificity,
+   so the dedicated shapes survive: .master stays 12px, chips keep 11px,
+   an open diagnostics summary keeps its 12px 12px 0 0 cap. */
+:where(label:has(input[type=checkbox]), .app-lan, summary) { border-radius: 12px; }
 button, a { display: inline-flex; align-items: center; justify-content: center; gap: 7px; background: none; border: none; border-radius: 12px; min-height: 44px; text-decoration: none; color: var(--accent); font-size: 14px; font-weight: 600; }
 button:disabled { opacity: .48; cursor: default; }
-button:active:not(:disabled), .app:active { background: var(--tint); }
+/* One press feedback for every operable target: buttons, summary folds,
+   the LAN cell, and switch labels while their own checkbox is enabled -
+   a disabled switch label never lights up as if it were operable. */
+button:active:not(:disabled), :where(label:has(input[type=checkbox]:enabled), summary, .app-lan):active { background: var(--tint); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 header, .toolbar, .savebar, .master, .bulk, .app, summary { display: flex; align-items: center; }
 header {
@@ -85,7 +98,6 @@ nav {
   nav { background: var(--glass); backdrop-filter: blur(18px) saturate(145%); }
 }
 nav button {
-  -webkit-tap-highlight-color: transparent;
   position: relative; flex-direction: column; padding: 0; gap: 4px; border-radius: 12px;
   color: var(--sub); font-size: 12px; line-height: 1.2; font-weight: 500;
 }
@@ -106,7 +118,7 @@ nav button[aria-pressed=true]::after { opacity: 1; }
 nav i { position: absolute; top: 10px; left: calc(50% + 11px); width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
 #settings-panel .card { padding-block: 12px; }
 #settings-menu button { width: 100%; min-height: 50px; justify-content: flex-start; gap: 12px; }
-#settings-menu button + button { border-top: 1px solid var(--line); border-radius: 0; }
+#settings-menu button + button { border-top: 1px solid var(--line); }
 #settings-menu button::after { content: '›'; margin-inline-start: auto; font-size: 20px; }
 #settings-menu i { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
 #autostart-state { margin-inline-start: auto; color: var(--sub); font-size: 13px; }

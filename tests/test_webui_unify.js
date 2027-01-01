@@ -219,3 +219,90 @@ test('eight in-place help roots serve the page anchors in dev and in the injecte
     assert.ok(doc.getElementById('editor'), `${name}: the editor dialog stays`);
   }
 });
+
+// --- UI1: unified rounded press feedback -----------------------------------
+// happy-dom's CSSOM applies real specificity (a class rule still beats the
+// zero-specificity :where shape below) but computes neither :active pseudo
+// state nor the -webkit-tap-highlight property, so the tap-highlight and
+// press halves of these checks are static rule assertions - none of this
+// claims a real WebView visual pass, which stays a manual on-device step.
+test('tap highlights close on the real tap targets only', () => {
+  const bare = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...bare.matchAll(/([^{}]+)\{[^}]*-webkit-tap-highlight-color:\s*transparent[^}]*\}/g)];
+  assert.equal(rules.length, 1, 'exactly one shared tap-highlight rule (nav no longer carries its own copy)');
+  const targets = rules[0][1].split(',').map(part => part.trim());
+  for (const target of ['button', 'a', 'select', 'summary', 'input[type=checkbox]',
+    'label:has(input[type=checkbox])', '.app-lan'])
+    assert.ok(targets.includes(target), `${target} closes its WebView tap highlight`);
+  assert.ok(!targets.includes('*'), 'no universal closure: plain text and log lines keep long-press selection');
+  assert.ok(!/user-select:\s*none/.test(css), 'text selection stays untouched');
+  assert.ok(!/outline:\s*none/.test(css), 'focus outlines stay untouched');
+});
+
+test('one shared rounded press shape keeps every dedicated shape', () => {
+  const window = new Window({ settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true } });
+  const style = window.document.createElement('style');
+  style.textContent = css;
+  window.document.head.append(style);
+  window.document.body.innerHTML = html.split('<body>')[1].split('</body>')[0];
+  const doc = window.document;
+  // Dynamic controls built at runtime: an app row with its LAN cell, the
+  // rule picker list, the sub-more enable toggle and the group chips.
+  doc.querySelector('#apps').innerHTML =
+    '<label class="app" style="height:58px"><input type="checkbox" aria-label="接管"><span class="app-text"></span>'
+    + '<img class="app-icon" alt=""><span class="app-lan on"><input type="checkbox"></span></label>';
+  doc.querySelector('#sub-groups').innerHTML =
+    '<div class="chips"><label><input type="checkbox"><span>组</span></label></div>';
+  const dynamic = window.document.createElement('div');
+  dynamic.innerHTML = '<div id="rule-app-list"><label><input type="checkbox"><span></span></label></div>'
+    + '<details class="sub-more" open><summary>更多操作</summary><label><input type="checkbox"><span>启用来源</span></label></details>'
+    + '<details class="studio-diag" open><summary>运行诊断</summary></details>';
+  doc.body.append(dynamic);
+  const cs = (element, prop) => window.getComputedStyle(element)[prop];
+  // Every real tap target now presses as the shared 12px shape, including
+  // the follow-up settings entries (their square-corner override is gone).
+  for (const [selector, name] of [['#settings-menu button + button', 'follow-up settings entry'],
+    ['.app', 'virtual app row'], ['.app-lan', 'LAN cell'], ['.master', 'master switch label'],
+    ['#rule-app-list label', 'rule picker label'], ['.sub-more > label', 'sub-more toggle'],
+    ['#logs-summary summary', 'plain summary fold'], ['nav button', 'nav pseudo-element target']])
+    assert.equal(cs(doc.querySelector(selector), 'borderRadius'), '12px', `${name} (${selector}) presses as the shared 12px shape`);
+  assert.equal(cs(doc.querySelector('#settings-menu button + button'), 'borderTopWidth'), '1px', 'the settings divider line stays');
+  assert.equal(cs(doc.querySelector('#sub-groups .chips label'), 'borderRadius'), '11px', 'chips keep their 11px pill');
+  assert.equal(cs(doc.querySelector('.studio-diag > summary'), 'borderRadius'), '12px 12px 0px 0px', 'the open diagnostics summary keeps its flat-bottom cap');
+  // Protected bodies: the 42x24/16px switch, the 22x22/7px row checkbox,
+  // the 20x4px picker box and the absolute virtual row layout.
+  const masterBox = doc.querySelector('.master input[type=checkbox]');
+  assert.equal(cs(masterBox, 'width') + '/' + cs(masterBox, 'height') + '/' + cs(masterBox, 'borderRadius'), '42px/24px/16px',
+    'the master switch body keeps its size and shape');
+  const rowBox = doc.querySelector('.app > input[type=checkbox]');
+  assert.equal(cs(rowBox, 'width') + '/' + cs(rowBox, 'height') + '/' + cs(rowBox, 'borderRadius'), '22px/22px/7px',
+    'the row checkbox body keeps its size and shape');
+  const pickerBox = doc.querySelector('#rule-app-list input');
+  assert.equal(cs(pickerBox, 'width') + '/' + cs(pickerBox, 'borderRadius'), '20px/4px',
+    'the picker checkbox keeps its native box shape');
+  assert.equal(cs(doc.querySelector('.app'), 'position'), 'absolute', 'the virtual row stays absolutely positioned');
+});
+
+test('press feedback lights operable targets and the square override stays gone', () => {
+  // Static rule assertion (happy-dom computes no :active state): one shared
+  // tint press for buttons, summary folds, the LAN cell, and checkbox
+  // labels gated on their own checkbox being enabled - a disabled switch
+  // label (busy rows, #service-enabled while unavailable) never lights up.
+  const press = css.match(/button:active:not\(:disabled\),[^{}]*\{[^}]*\}/);
+  assert.ok(press, 'the shared press rule survives');
+  assert.match(press[0], /:where\(label:has\(input\[type=checkbox\]:enabled\), summary, \.app-lan\):active/);
+  assert.match(press[0], /background:\s*var\(--tint\)/);
+  assert.ok(!press[0].includes('!important'), 'no importance hammer in the press rule');
+  assert.ok(!css.includes('.app:active'), 'the app row press style merged into the shared rule');
+  const divider = css.match(/#settings-menu button \+ button\s*\{[^}]*\}/)[0];
+  assert.ok(!divider.includes('border-radius'), 'no square-corner override on follow-up settings entries');
+  assert.match(divider, /border-top:/, 'the settings separator line stays');
+  // Dedicated press colors and protected shapes survive the unification.
+  assert.match(css, /nav button:active:not\(:disabled\)\s*\{\s*background:\s*transparent;\s*\}/,
+    'the nav press stays on the pseudo-element plan');
+  assert.match(css, /:focus-visible\s*\{\s*outline:\s*2px solid var\(--accent\);\s*outline-offset:\s*1px;\s*\}/,
+    'focus-visible outlines stay');
+  assert.match(css, /input\[type=checkbox\]::after\s*\{[^}]*border-radius:\s*50%/,
+    'the round toggle knob stays round');
+  assert.match(css, /#rule-app-list input\s*\{[^}]*appearance:\s*auto/, 'the picker checkbox keeps its native appearance');
+});

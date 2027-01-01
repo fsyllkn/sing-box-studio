@@ -2,11 +2,11 @@
 
 面向 Android arm64 的 sing-box 代理模块，**仅支持 KernelSU Manager 刷入**（安装器校验 KernelSU 环境并拒绝其他管理器），内置 WebUI 与 Zashboard 面板。支持订阅与本地节点导入、策略分组与原位测速、应用白名单分流、内网路由、独立默认兜底与按需运行诊断。
 
-- 当前分支版本：**0.11.21（versionCode 1124，代号「流光」）**，见 [CHANGELOG.md](CHANGELOG.md) 与 [studio-version.json](studio-version.json)。
-- 当前文档面向 `refactor/modular-architecture` 重构开发分支：**该分支构建的安装包不等于 [GitHub Releases](https://github.com/fsyllkn/sing-box-studio/releases) 上的稳定版**，不承诺发布时间，也不提供任何旧版本直链。
+- 当前分支版本：**0.12.0（versionCode 1125，代号「流光」，预发布）**，见 [CHANGELOG.md](CHANGELOG.md) 与 [studio-version.json](studio-version.json)。
+- 当前文档面向 `refactor/modular-architecture` 重构开发分支：**该分支构建的安装包不等于 [GitHub Releases](https://github.com/fsyllkn/sing-box-studio/releases) 上的稳定版，也不进入稳定更新通道**；用户已授权将本分支 0.12.0 构建产物以 **Pre-release（非正式版）** 形式发布供尝鲜（见[发布](#发布)），正式稳定版不承诺发布时间，也不提供任何旧版本直链。
 - 本仓库是公开源码与构建输入仓库：模板 JSON、sing-box/yq 二进制、Zashboard 面板与 Geo 规则集全部随仓库分发，**事先具备本地 Go 工具链**时 clone 后即可离线独立构建（无 Go 时需先联网安装工具链，见[从源码构建](#从源码构建)）。仓库**不含任何用户数据、节点、订阅或私人配置**。
 
-> **验收边界**：本分支改动已在 Android Termux 隔离环境通过全量前端测试、Go 测试与成包定点核验（证据见 [docs/r19-acceptance.md](docs/r19-acceptance.md)）；用户已自行刷入初测并反馈与原版基本一致，但该初测不覆盖全部改动——总览页更新等后续改动仅在本地隔离环境验证。以上均**不构成全面真机验收或生产保证**；按当前验收记录，整体验收未通过——禁止将本分支构建产物**作为正式版发布安装包或创建 Release**（发布需另行授权），不影响已授权的源码分支同步。
+> **验收边界**：本分支改动已在 Android Termux 隔离环境通过全量前端测试、Go 测试与成包定点核验，并有一轮远端 CI 构建与负责人下载复测（证据见 [docs/r19-acceptance.md](docs/r19-acceptance.md)）；用户已自行刷入初测并反馈与原版基本一致，但该初测不覆盖全部改动——本记录提交前，总览页更新、UI1 样式与 0.12.0 升版等后续改动仅在本地隔离环境验证，对应版本远端构建结果见[发布](#发布)预发布页，真机按压/视觉表现仍待目测。以上均**不构成全面真机验收或生产保证**；按当前验收记录，整体验收未通过。**用户已授权仅本次 0.12.0 预发布（Pre-release、非 Latest，见[发布](#发布)）供尝鲜**，该授权不等于全面真机验收，**禁止将预发布包当稳定版推广或经稳定更新通道分发**；正式稳定版发布需另行授权并通过整体验收，不影响已授权的源码分支同步。
 
 ## 目录
 
@@ -213,7 +213,7 @@ mkdir ../studio-out                 # 先新建输出目录
 GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 STUDIO_OUT_DIR=../studio-out python3 -B build-studio.py
 ```
 
-- 产物：`SH-Singbox-Studio-0.11.21-arm64-KSU.zip` 与同名 `.zip.sha256`（写到 `STUDIO_OUT_DIR`；**构建拒绝覆盖已有发布文件**）；ZIP 内含逐文件 `FILES.sha256`（安装器刷入时校验）。目标平台固定 android/arm64。
+- 产物：`SH-Singbox-Studio-0.12.0-arm64-KSU.zip` 与同名 `.zip.sha256`（写到 `STUDIO_OUT_DIR`；**构建拒绝覆盖已有发布文件**）；ZIP 内含逐文件 `FILES.sha256`（安装器刷入时校验）。目标平台固定 android/arm64。
 - **可信资产 pins**：44 项资产按 [studio-assets.json](studio-assets.json) 逐文件 SHA-256 校验，不匹配即中止；核心三渠道版本/哈希/体积从 `studio-core.sh` 固定赋值中逐行严格提取（缺失、重复、改写格式一律拒绝构建），内置哈希还必须与资产清单一致，并注入只读的 `window.StudioCorePins`；Go CLI 构建前以 `go version -m`（不执行目标）核验 reF1nd 形态与 android/arm64 平台，并把版本三字段与核心 pin 以 `-X` 注入二进制。
 - **构建身份的用途**：`studioBuildId`（`module.prop`）与 `studio-build-id`（`webroot/index.html` meta）是**注入身份条目之前**全部已装配文件（不含 `FILES.sha256`）的逐文件 SHA-256 排序清单摘要；最终 `FILES.sha256` 在其后另行生成（此时已包含身份条目），两者因此不同，也不存在自引用。用于 WebUI 与模块构建一致性守卫——版本或构建不一致时阻止保存共享代理、准备/检查/切换核心等写操作。**构建身份不是签名，也不是授权或发布批准**。
 - 也可在 GitHub **Actions → build → Run workflow** 手动触发（[.github/workflows/build.yml](.github/workflows/build.yml)，只读权限、无 secrets、产物为 artifact，不发布）。
@@ -265,7 +265,8 @@ watcher 与日志读取器运行在独立的 cgroup v2 分组（supervisor），
 
 ## 发布
 
-发布由 [.github/workflows/release.yml](.github/workflows/release.yml) 独立执行（串行、`contents: write`）：tag 触发为主，校验 tag 与 [studio-version.json](studio-version.json) 一致且指向已在 main 的提交，构建后上传 ZIP 与 `.sha256`、回读校验，再 fast-forward 回写 `update.json`；发布附件永不覆盖。发布前 bump `studio-version.json`（相对已发布基线只允许递增）并更新 [CHANGELOG.md](CHANGELOG.md)。**发布需另行授权**；本重构分支未经整体验收，禁止发布其构建产物。
+- **正式稳定版发布（main 与稳定更新通道）**：由 [.github/workflows/release.yml](.github/workflows/release.yml) 独立执行（串行、`contents: write`）：tag 触发为主，校验 tag 与 [studio-version.json](studio-version.json) 一致且指向已在 main 的提交，构建后上传 ZIP 与 `.sha256`、回读校验，再 fast-forward 回写 [update.json](update.json)（稳定更新通道元数据）；发布附件永不覆盖。发布前 bump `studio-version.json`（相对已发布基线只允许递增）并更新 [CHANGELOG.md](CHANGELOG.md)。**正式发布需另行授权并通过整体验收**；本重构分支未经整体验收，不走该流程，`release.yml`、main 分支与 `update.json` 保持完全不变。
+- **本次 0.12.0 预发布（用户已授权，Pre-release / 非正式版 / 非 Latest）**：走与正式发布完全隔离的路径——负责人提交并推送本重构分支后，经既有 [.github/workflows/build.yml](.github/workflows/build.yml) 手动触发远端构建（只读权限、**无发布写权限**，产物为 artifact，不发布）；下载 artifact 并对其**精确 SHA256** 核验通过后，新建 `pre-v0.12.0` 标签（**只指向该已核验提交**，不匹配 `release.yml` 的 `v*` 触发，**正式 v* 发布流程不会运行**），发布为 **Pre-release 且非 Latest**，仅附 ZIP 与 `.sha256` 两个附件；**不覆盖既有附件、不回写 main 与 `update.json`、不进入稳定更新通道**。预发布地址：https://github.com/fsyllkn/sing-box-studio/releases/tag/pre-v0.12.0 ；是否已完成发布及附件哈希请以该页面和对应 Actions 运行记录为准。该预发布供尝鲜与反馈收集，不等于全面真机验收，禁止当稳定版推广；正式稳定版发布仍需另行授权与整体验收。
 
 ## 仓库目录
 
